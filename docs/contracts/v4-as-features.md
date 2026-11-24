@@ -3,7 +3,7 @@
 *An illustration for the [note on versioning by feature](feature-versioning.md): the table specification as of version 4, rewritten as the index that note says it could become. It is not a proposal for how Iceberg should be restructured, and the reliance judgments are our reading of the specification, not the specification's. The facts are taken from apache/iceberg `format/spec.md` at commit `0cb5041`.*
 
 **Author:** Alex Cruise  
-**Updated:** November 13, 2026  
+**Updated:** November 24, 2026  
 **Status:** illustrative
 
 ## The core
@@ -59,20 +59,20 @@ Reliance is given for reading, writing and maintenance: **req** (a component tha
 
 ### Added in version 4
 
-| Feature | Read | Write | Maintain | Depends on |
-|---|---|---|---|---|
-| `features-v1` | req | req | req | |
-| `adaptive-metadata-tree-v1` | req | req | req | |
-| `colocated-deletion-vectors-v1` | req | req | req | `deletion-vectors-v1`, `adaptive-metadata-tree-v1` |
-| `column-files-v1` | req if projected | req | req | `adaptive-metadata-tree-v1` |
-| `relative-paths-v1` | req | req | req | |
-| `external-location-v1` | req | req | req | `relative-paths-v1` |
-| `constraints-v1` | ign | req | ign | |
-| `expression-defaults-v1` | ign | req | ign | `default-values-v1` |
-| `file-type-v1` | req if projected | req if written | ign | |
-| `monotonic-snapshot-timestamps-v1` | ign | req | ign | |
+| Feature | Read | Write | Maintain | Depends on | Scope | Kind |
+|---|---|---|---|---|---|---|
+| `features-v1` | req | req | req | | Snapshot, computed per manifest | Derived |
+| `adaptive-metadata-tree-v1` | req | req | req | | Snapshot | Authoritative |
+| `colocated-deletion-vectors-v1` | req | req | req | `deletion-vectors-v1`, `adaptive-metadata-tree-v1` | Data file, per snapshot | Authoritative |
+| `column-files-v1` | req if projected | req | req | `adaptive-metadata-tree-v1` | Data file or leaf manifest | Authoritative |
+| `relative-paths-v1` | req | req | req | | Table | Rule |
+| `external-location-v1` | req | req | req | `relative-paths-v1` | Table | Rule |
+| `constraints-v1` | ign | req | ign | | Table, and snapshot for statuses | Authoritative; statuses assert over every row |
+| `expression-defaults-v1` | ign | req | ign | `default-values-v1` | Field | Rule |
+| `file-type-v1` | req if projected | req if written | ign | | Field | Rule |
+| `monotonic-snapshot-timestamps-v1` | ign | req | ign | | Snapshot log | Rule |
 
-Every version 4 feature has a read and write range of 4 onward. `features-v1` is the one that cannot itself be declined, since it is the list a component reads to learn what it may decline; it is the last integer increment, wearing a feature's identifier.
+Scope and kind are the envelope fields of [scope and kind](feature-versioning.md#scope-and-kind). Every version 4 feature has a read and write range of 4 onward. `features-v1` is the one that cannot itself be declined, since it is the list a component reads to learn what it may decline; it is the last integer increment, wearing a feature's identifier.
 
 ## What the descriptors do not express
 
@@ -90,7 +90,7 @@ Each feature's normative text would end with this section, which is where most o
 
 **`external-location-v1`.** How the location is supplied. The specification says catalogs "should" provide it, and the descriptor has no field for "should".
 
-**`constraints-v1`.** Whether a reader may rely on a constraint that is not enforced, such as the primary key into which an upgrade rewrites identifier fields. Reading is ign only for readers that do not try.
+**`constraints-v1`.** Whether a reader may rely on a constraint that is not enforced, such as the primary key into which an upgrade rewrites identifier fields. Reading is ign only for readers that do not try. Also that the feature has two scopes: the declarations belong to the table, but each snapshot's `constraint-statuses` assert something about every row in it, and the draft keeps them true by requiring that operations on a table with constraints "must recompute the constraint statuses". That requirement is why writing is req, and it is the price of a snapshot-scoped assertion that the descriptor's fields record without explaining.
 
 **`expression-defaults-v1`.** Which clock, and which time zone, `current_timestamp()` and `current_date()` are evaluated against. The descriptor declares no configuration, which is true of the feature and false of its instances.
 
@@ -100,8 +100,9 @@ Each feature's normative text would end with this section, which is where most o
 
 ## What writing it out showed
 
-Three things, of which the first is a gap in the note this illustrates.
+Four things, of which the first is a gap in the note this illustrates.
 
 1. **Ranges are per role.** The note keyed `spec-versions` by specification, with one range each. Equality deletes need two ranges for the table specification, one for readers and one for writers, and so does any feature that is retired. The note now keys ranges by role where they differ, as it already keyed reliance.
 2. **Removal is two operations.** Stopping writers is a version boundary. Stopping readers needs to know that no retained snapshot of any table uses the feature, which is the [closure of features in use](feature-versioning.md#which-features-a-snapshot-uses-computed-upward), per snapshot, and nothing less.
 3. **The "not expressed" sections cluster.** Of the nine entries with something to say, four concern either a clock or who holds the pointer. The specification is most precise about what it controls, and least about the two things outside the table that it depends on: what time it is, and who holds the pointer.
+4. **Snapshot scope is rare, and expensive where it occurs.** Of the ten version 4 features, the only one that asserts something about every row of a snapshot is `constraints-v1`, through its statuses, and it is also the only one whose writing requirement exists to keep such an assertion true. Every other structure version 4 adds is bound to a data file, a manifest or the snapshot's own tree, or is a rule.

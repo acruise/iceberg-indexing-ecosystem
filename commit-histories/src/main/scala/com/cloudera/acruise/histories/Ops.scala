@@ -23,7 +23,9 @@ final case class Plan(
     dvs: Vector[PlannedDv] = Vector.empty,
     eqDeletes: Vector[PlannedEq] = Vector.empty,
     refreshState: Option[RefreshState] = None,
-    carryForward: Boolean = false
+    carryForward: Boolean = false,
+    mapSources: Vector[(String, Vector[Int])] = Vector.empty,
+    origins: Set[String] = Set.empty
 )
 
 object Plan {
@@ -43,6 +45,13 @@ object Plan {
     val added = plan.addedRows.zipWithIndex.map { case ((p, rows), i) => DataFile(s"$author@s$seq-$i", p, rows, outSeq) }
     val newDvs = plan.dvs.map(d => DeletionVector(d.file, d.partition, d.positions, seq))
     val eqs = plan.eqDeletes.zipWithIndex.map { case (e, i) => EqualityDelete(s"$author@s$seq-eq$i", e.partition, e.ids, seq) }
+    val map = Option.when(plan.mapSources.nonEmpty && added.nonEmpty) {
+      val target = added.head.path
+      val offsets = plan.mapSources.scanLeft(0)(_ + _._2.size)
+      CompactionMap(plan.mapSources.zip(offsets).map { case ((src, kept), off) =>
+        src -> kept.zipWithIndex.map { case (pos, i) => pos -> (target -> (off + i)) }.toMap
+      }.toMap)
+    }
     Snapshot(
       id = current.id + 1,
       seq = seq,
@@ -51,7 +60,7 @@ object Plan {
       files = current.files -- removed ++ added.map(f => f.path -> f),
       dvs = current.dvs -- removed ++ newDvs.map(d => d.referencedFile -> d),
       eqDeletes = current.eqDeletes ++ eqs,
-      delta = Delta(removed, added, newDvs, eqs),
+      delta = Delta(removed, added, newDvs, eqs, map),
       readBase = base.id,
       commitId = commitId,
       refreshState = plan.refreshState.orElse(if (plan.carryForward) current.refreshState else None)
@@ -108,6 +117,19 @@ final case class DeleteByVector(id: Int, override val table: String = "t") exten
   def effect(rows: Vector[Int]): Vector[Int] = rows.filterNot(_ == id)
 }
 
+/** A merge-on-read update of the row `id` to the value `to`: a deletion vector for the row's file and a new data file
+  * holding the new version, committed together as `overwrite`. Logically it replaces every row with value `id`, so that
+  * a second update of a row the first already changed finds nothing to change.
+  */
+final case class UpdateByVector(id: Int, to: Int) extends Op {
+  val label: String = s"dv-update($id->$to)"
+
+  def plan(base: Snapshot): Option[Plan] =
+    DeleteByVector(id).plan(base).map(p => p.copy(op = SnapshotOp.Overwrite, addedRows = Vector(p.dvs.head.partition -> Vector(to))))
+
+  def effect(rows: Vector[Int]): Vector[Int] = rows.map(r => if (r == id) to else r).sorted
+}
+
 /** A blind delete by value, as a Flink upsert writes: it reads nothing and may name a value no row has. */
 final case class DeleteByEquality(id: Int, partition: Option[Int] = Some(0)) extends Op {
   val label: String = s"eq-delete($id${partition match {
@@ -145,17 +167,20 @@ final case class CopyOnWriteDelete(id: Int) extends Op {
   def effect(rows: Vector[Int]): Vector[Int] = rows.filterNot(_ == id)
 }
 
-/** A compaction of one partition into a single file, applying the deletes visible at its base. */
+/** A compaction of one partition into a single file, applying the deletes visible at its base. With `writesMap`, it
+  * also records a compaction map from each source's surviving positions to their positions in the output.
+  */
 final case class Compaction(
     outputSeq: OutputSeq,
     partition: Int = 0,
     override val table: String = "t",
-    carryForward: Boolean = false
+    carryForward: Boolean = false,
+    writesMap: Boolean = false
 ) extends Op {
   val label: String = at((outputSeq match {
     case OutputSeq.New  => "compact(new-seq)"
     case OutputSeq.Base => "compact(start-seq)"
-  }) + (if (carryForward) "+carry" else ""))
+  }) + (if (carryForward) "+carry" else "") + (if (writesMap) "+map" else ""))
 
   def plan(base: Snapshot): Option[Plan] = {
     val fs = base.liveFiles.filter(_.partition == partition)
@@ -167,7 +192,9 @@ final case class Compaction(
           removedFiles = fs.map(_.path).toSet,
           addedRows = Vector(partition -> fs.flatMap(base.visibleRowsOf)),
           outputSeq = outputSeq,
-          carryForward = carryForward
+          carryForward = carryForward,
+          mapSources =
+            if (writesMap) fs.map(f => f.path -> f.rows.indices.filterNot(base.isDeleted(f, _)).toVector) else Vector.empty
         )
       )
   }

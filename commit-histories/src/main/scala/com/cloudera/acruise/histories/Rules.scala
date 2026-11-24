@@ -99,14 +99,40 @@ final case class Always(citation: Citation, governs0: Plan => Boolean) extends R
   def governs(plan: Plan): Boolean = governs0(plan)
 }
 
+/** How a writer whose deletion vectors name files a concurrent compaction removed translates them through the
+  * compaction maps it finds among the retained snapshots since its base, as in `docs/contracts/compaction-maps.md`.
+  *
+  * `fromReadBase` says which snapshot the translated retry validates from: the one the writer originally read, as
+  * prose fix 2 requires, or the one current at the retry, as the recovery pattern documented on the `cmpmap` branch
+  * does (`validateFromSnapshot(table.currentSnapshot().snapshotId())`). `gapRule` makes the writer fail a translation
+  * in which a position that was live at its read base maps to no row, instead of dropping the position as the branch's
+  * bulk path does.
+  */
+final case class Translation(fromReadBase: Boolean, gapRule: Boolean) {
+  def name: String =
+    (if (fromReadBase) "validated from its read base" else "validated from the current snapshot") +
+      (if (gapRule) ", with the gap rule" else "")
+}
+
+object Translation {
+  /** The rule about gaps that the note considers and finds insufficient on its own. */
+  val gapCitation: Citation = Citation(
+    "compaction-maps.md",
+    "#4-positions-that-map-nowhere",
+    "a rule about gaps (that a position mapping to no row may be dropped only if the row was already deleted in the snapshot the transaction read) does not apply"
+  )
+}
+
 /** `onUnverifiable` is the rule, if the rule set has one, that says what a writer does when it cannot verify a
-  * condition; without it, an unverifiable condition yields `Unverifiable`.
+  * condition; without it, an unverifiable condition yields `Unverifiable`. `translation`, if set, makes writers of
+  * deletion vectors translate them through compaction maps on retry.
   */
 final case class RuleSet(
     name: String,
     rules: Vector[Rule],
     onUnverifiable: Option[Citation] = None,
-    recognition: Option[Recognition] = None
+    recognition: Option[Recognition] = None,
+    translation: Option[Translation] = None
 ) {
   def judge(ctx: RetryContext): Verdict = {
     val governing = rules.filter(_.governs(ctx.plan))
@@ -173,23 +199,33 @@ object RuleSets {
   private val fix1VectorsText =
     "Operations that add a deletion vector or a column file for a data file must verify that the data file is still in the table, and that no deletion vector or column file for the same data file and fields has been added since the operation's base version."
 
+  /** A plan whose deletion vectors were translated through a compaction map still adds deletion vectors, for the files
+    * it named originally (`origins`) as well as for those it names now, even when every position was dropped.
+    */
+  private def addsVectors(plan: Plan): Boolean = plan.dvs.nonEmpty || plan.origins.nonEmpty
+
   /** Condition 1's first clause, which the current snapshot alone decides. */
   val fix1VectorsLive: Condition = Condition(
     Citation(fix1, "condition 1, first clause", fix1VectorsText),
-    _.dvs.nonEmpty,
+    addsVectors,
     ctx => ctx.plan.dvs.forall(d => ctx.current.files.contains(d.file))
   )
 
-  /** Condition 1's second clause, which needs the history since the base. */
+  /** Condition 1's second clause, which needs the history since the base. For a translated plan, "the same data file"
+    * includes each file its deletes were first written against.
+    */
   val fix1VectorsUnique: Condition = Condition(
     Citation(fix1, "condition 1, second clause", fix1VectorsText),
-    _.dvs.nonEmpty,
-    ctx => ctx.plan.dvs.forall(d => !ctx.dvsAddedSince.exists(_.referencedFile == d.file)),
+    addsVectors,
+    ctx =>
+      (ctx.plan.dvs.map(_.file) ++ ctx.plan.origins).forall(f => !ctx.dvsAddedSince.exists(_.referencedFile == f)),
     needsHistory = true
   )
 
 
-  /** The exception for a compactor that carries concurrent deletes forward is not modeled: no modeled operation does. */
+  /** The exception for a compactor that carries concurrent deletes forward is not modeled: compactions here never
+    * translate other writers' deletes; only deleting writers translate their own (see `Translation`).
+    */
   val fix1ReplaceVectors: Condition = Condition(
     Citation(
       fix1,
@@ -274,4 +310,19 @@ object RuleSets {
   val all: Vector[RuleSet] = Vector(specCurrent, specWithFix1, specWithFix1And2)
 
   val withRecognition: Vector[RuleSet] = all ++ Vector(withReadBaseOnly, withIdentity)
+
+  private def translating(t: Translation): RuleSet =
+    specWithFix1And2.copy(name = s"fixes 1, 2 + maps, retry ${t.name}", translation = Some(t))
+
+  /** The recovery pattern documented on the `cmpmap` branch. */
+  val mapsFromCurrent: RuleSet = translating(Translation(fromReadBase = false, gapRule = false))
+
+  /** The same, with the gap rule of the note on compaction maps and nothing else. */
+  val mapsFromCurrentGapRule: RuleSet = translating(Translation(fromReadBase = false, gapRule = true))
+
+  /** Prose fix 2 applied to translated retries, without the gap rule. */
+  val mapsFromReadBase: RuleSet = translating(Translation(fromReadBase = true, gapRule = false))
+
+  /** For the compaction map slice: no translation, then the three translating writers. */
+  val withMaps: Vector[RuleSet] = Vector(specWithFix1And2, mapsFromCurrent, mapsFromCurrentGapRule, mapsFromReadBase)
 }

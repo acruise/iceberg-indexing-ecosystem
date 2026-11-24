@@ -32,12 +32,21 @@ object SnapshotOp {
   case object Delete extends SnapshotOp("delete")
 }
 
-/** What a snapshot changed relative to its parent; rules about "what has been added since the base version" read it. */
+/** A compaction map, as in `docs/contracts/compaction-maps.md`: for each
+  * source file the rewrite removed, where each row it copied went, as (target file, target position). A position with no
+  * entry is a gap, a row the rewrite dropped because it was deleted at the rewrite's base.
+  */
+final case class CompactionMap(entries: Map[String, Map[Int, (String, Int)]])
+
+/** What a snapshot changed relative to its parent; rules about "what has been added since the base version" read it.
+  * `map` is the compaction map a rewrite wrote, if any.
+  */
 final case class Delta(
     removedFiles: Set[String],
     addedFiles: Vector[DataFile],
     dvs: Vector[DeletionVector],
-    eqDeletes: Vector[EqualityDelete]
+    eqDeletes: Vector[EqualityDelete],
+    map: Option[CompactionMap] = None
 )
 
 object Delta {

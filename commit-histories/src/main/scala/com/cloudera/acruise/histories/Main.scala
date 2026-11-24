@@ -4,7 +4,8 @@ object Main {
   private val slices: Vector[(String, Vector[Scenario], Vector[RuleSet])] = Vector(
     ("E1", E1Slice.scenarios, RuleSets.all),
     ("E2", E2Slice.scenarios, RuleSets.all),
-    ("E4", E4Slice.scenarios, RuleSets.withRecognition)
+    ("E4", E4Slice.scenarios, RuleSets.withRecognition),
+    ("MAPS", MapSlice.scenarios, RuleSets.withMaps)
   )
 
   /** Prints, per slice and rule set, the count of each finding and up to `examples` histories for each finding worth

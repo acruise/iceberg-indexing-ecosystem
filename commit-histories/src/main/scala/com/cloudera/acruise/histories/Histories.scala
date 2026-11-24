@@ -196,23 +196,38 @@ object Histories {
               val current = log.last
               val candidate = Plan.commit(current, base, plan, op.label, Some(i))
 
-              def land(): Unit = {
-                logs += t -> (log :+ candidate)
+              def land(landed: Snapshot): Unit = {
+                logs += t -> (log :+ landed)
                 committed :+= i
                 if (attempt == 0 && op.attempts > 1) { unknown += i; believed += i -> false }
                 else if (attempt > 0) believed += i -> true
               }
 
-              if (current.id == base.id) land()
+              if (current.id == base.id) land(candidate)
               else {
                 val since = log.filter(_.id > base.id)
                 val retained = since.filterNot(s => expired(t)(s.id))
+                val complete = since.forall(s => !expired(t)(s.id))
                 val ownSince = attempt > 0 && ruleSet.recognition.exists(_.recognizes(i, plan, base, retained))
-                val ctx = RetryContext(plan, base, current, retained, since.forall(s => !expired(t)(s.id)), ownSince)
-                val verdict = ruleSet.judge(ctx)
+                // A translating writer rewrites its deletion vectors through the maps it finds, and then validates from
+                // its read base or from the current snapshot, as its policy says.
+                val translated = ruleSet.translation.flatMap(tr => Translate(plan, base, current, retained).map(tr -> _))
+                val (retried, ctx) = translated match {
+                  case Some((tr, res)) =>
+                    val c = Plan.commit(current, base, res.plan, op.label, Some(i))
+                    val x =
+                      if (tr.fromReadBase) RetryContext(res.plan, base, current, retained, complete, ownSince)
+                      else RetryContext(res.plan, current, current, Vector.empty, historyComplete = true, ownSince)
+                    (c, x)
+                  case None => (candidate, RetryContext(plan, base, current, retained, complete, ownSince))
+                }
+                val verdict = translated match {
+                  case Some((tr, res)) if tr.gapRule && res.droppedLive => Verdict.MustFail(Vector(Translation.gapCitation))
+                  case _                                                => ruleSet.judge(ctx)
+                }
                 val initialRows = scenario.tables(t).visibleRows
                 val after = ops(t, committed :+ i)
-                val observed = candidate.visibleRows
+                val observed = retried.visibleRows
                 val judged = after.forall(_.effectKnown)
                 val correct = !judged || GroundTruth.isCorrect(initialRows, after, observed)
                 val correctBefore = !judged || GroundTruth.isCorrect(initialRows, ops(t, committed), current.visibleRows)
@@ -222,7 +237,7 @@ object Histories {
                 verdict match {
                   case _: Verdict.MustFail       => if (attempt > 0) believed += i -> false
                   case _: Verdict.AlreadyApplied => believed += i -> true
-                  case _                         => land()
+                  case _                         => land(retried)
                 }
               }
             }

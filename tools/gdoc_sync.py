@@ -68,6 +68,10 @@ class Para:
         self.end = None
         self.idx = []             # doc index of each char in self.chars
         self.list_id = None
+        # markdown side only: which top-level list a paragraph belongs to, and whether
+        # it is one of that list's top-level items
+        self.list_key = None
+        self.top = False
 
     @property
     def text(self):
@@ -167,7 +171,9 @@ def md_model(path):
                 if b["t"] in ("Plain", "Para"):
                     # Google's importer bullets only an item's first paragraph; later
                     # paragraphs of the same item are indented, unbulleted paragraphs.
-                    out.append(para_from_inlines(b["c"], bullet=(ordered, level) if first else None))
+                    p = para_from_inlines(b["c"], bullet=(ordered, level) if first else None)
+                    p.top = first and level == 0
+                    out.append(p)
                     first = False
                 elif b["t"] == "BulletList":
                     list_items(b["c"], False, level + 1, out)
@@ -199,6 +205,8 @@ def md_model(path):
                 if loose and k:
                     out.append(Para())
                 list_items([item], t == "OrderedList", 0, out)
+            for p in out:
+                p.list_key = len(blocks)
             blocks.append(("looselist" if loose else "list", out))
         elif t == "CodeBlock":
             lines = c[1].split("\n")
@@ -252,12 +260,39 @@ def md_model(path):
 # ---------------------------------------------------------------------------
 # Doc model.
 
+# In-document links. Markdown links to a heading by its GitHub slug ("#9-changes"),
+# which means nothing in a Google Doc; a Doc links to a heading by its headingId.
+# doc_model fills both maps from the doc's headings, so that a doc link reads back
+# as "#slug" and a "#slug" from the Markdown is written as a heading link.
+HEADING_ID_BY_SLUG = {}
+SLUG_BY_HEADING_ID = {}
+
+
+def github_slug(text, seen):
+    slug = re.sub(r"[^\w\- ]", "", text.strip().lower()).replace(" ", "-")
+    n = seen.get(slug, 0)
+    seen[slug] = n + 1
+    return slug if n == 0 else "%s-%d" % (slug, n)
+
+
+def doc_link(link):
+    if not link:
+        return None
+    hid = link.get("headingId") or (link.get("heading") or {}).get("id")
+    if hid:
+        return "#" + SLUG_BY_HEADING_ID.get(hid, "?" + hid)
+    url = link.get("url")
+    # A "#slug" URL is what the importer leaves for an in-document link; it goes nowhere
+    # in a Doc, so it must not compare equal to the Markdown's "#slug".
+    return "unresolved:" + url if url and url.startswith("#") else url
+
+
 def doc_style(ts, para_is_code):
     font = (ts.get("weightedFontFamily") or {}).get("fontFamily")
     code = None
     if font in (MONO, "Courier New", "Consolas", "Source Code Pro"):
         code = "block" if para_is_code else "inline"
-    link = (ts.get("link") or {}).get("url")
+    link = doc_link(ts.get("link"))
     return (bool(ts.get("bold")), bool(ts.get("italic")), code, link)
 
 
@@ -307,6 +342,16 @@ def doc_model(doc):
     tab = doc["tabs"][0]
     dt = tab["documentTab"]
     lists = dt.get("lists", {})
+    HEADING_ID_BY_SLUG.clear()
+    SLUG_BY_HEADING_ID.clear()
+    seen = {}
+    for e in dt["body"]["content"]:
+        ps = (e.get("paragraph") or {}).get("paragraphStyle", {})
+        if ps.get("namedStyleType", "").startswith("HEADING_") and ps.get("headingId"):
+            text = "".join(r.get("textRun", {}).get("content", "") for r in e["paragraph"]["elements"])
+            slug = github_slug(text.replace(CODE_MARK, ""), seen)
+            HEADING_ID_BY_SLUG[slug] = ps["headingId"]
+            SLUG_BY_HEADING_ID[ps["headingId"]] = slug
     elems = []
     for e in dt["body"]["content"]:
         if "paragraph" in e:
@@ -622,7 +667,8 @@ def text_style_req(s, e, style, tab):
     elif code == "inline":
         ts["foregroundColor"] = {"color": {"rgbColor": CODE_GREEN}}
     if link:
-        ts["link"] = {"url": link}
+        hid = HEADING_ID_BY_SLUG.get(link[1:]) if link.startswith("#") else None
+        ts["link"] = {"heading": {"id": hid, "tabId": tab}} if hid else {"url": link}
         ts["underline"] = True
     return {"updateTextStyle": {"range": {"startIndex": s, "endIndex": e, "tabId": tab}, "textStyle": ts,
                                 "fields": "bold,italic,weightedFontFamily,fontSize,foregroundColor,link,underline"}}
@@ -638,6 +684,7 @@ def plan_style(pairs, plan):
             for orow, nrow in zip(o.rows, n.rows):
                 for ocell, ncell in zip(orow, nrow):
                     flat.extend(zip(ocell, ncell))
+    rebuilt, rebuild_reqs = plan_numbered_lists(flat, plan)
     para_reqs = []
     for k, (o, n) in enumerate(flat):
         rng = {"startIndex": o.start, "endIndex": o.end, "tabId": tab}
@@ -651,7 +698,13 @@ def plan_style(pairs, plan):
             reqs.append({"updateParagraphStyle": {"range": rng, "paragraphStyle": {
                 "spaceAbove": {"magnitude": 0, "unit": "PT"}, "spaceBelow": {"magnitude": 0, "unit": "PT"}},
                 "fields": "spaceAbove,spaceBelow"}})
-        if n.bullet != o.bullet:
+        # the API cannot set a nesting level, so a nested item that the tool created at
+        # the top level is accepted rather than recreated on every run
+        unsettable = (n.bullet and o.bullet and n.bullet[1] > 0 and o.bullet[1] == 0
+                      and n.bullet[0] == o.bullet[0])
+        if unsettable and id(n) not in rebuilt:
+            plan.notes.append("nested bullet at the top level, as the tool created it: %r" % n)
+        if n.bullet != o.bullet and id(n) not in rebuilt and not unsettable:
             if o.bullet:
                 reqs.append({"deleteParagraphBullets": {"range": rng}})
                 reqs.append({"updateParagraphStyle": {"range": rng, "paragraphStyle": {
@@ -683,6 +736,67 @@ def plan_style(pairs, plan):
     if para_reqs:
         # paragraph-level requests shift no indexes, so they can run first as one group
         plan.groups.insert(0, (10 ** 12, coalesce(para_reqs)))
+    if rebuild_reqs:
+        # also index-neutral, but order-sensitive within the group, so never coalesced
+        plan.groups.insert(1 if para_reqs else 0, (10 ** 12, rebuild_reqs))
+
+
+def plan_numbered_lists(flat, plan):
+    """Make each Markdown numbered list one Docs list, so its items count 1, 2, 3.
+
+    createParagraphBullets starts a new list for each request, and requests merge only
+    over adjacent paragraphs. The items of a loose list are separated by blank
+    paragraphs, and an item may be followed by a continuation paragraph or nested items,
+    so bulleting the items one by one gives each its own list, numbered 1, 1, 1. A list
+    is rebuilt when an item's bullet is wrong or its items lie in more than one Docs list:
+    the whole span is bulleted in one request, and the bullets are then removed from the
+    paragraphs between items. Nested items become a separate bulleted list at the top
+    level, since the API cannot set a nesting level.
+
+    Returns the ids of the Markdown paragraphs handled here, and the requests.
+    """
+    tab = plan.tab
+    groups = {}
+    for o, n in flat:
+        if n.list_key is not None:
+            groups.setdefault(n.list_key, []).append((o, n))
+    rebuilt, reqs = set(), []
+    for members in groups.values():
+        items = [(o, n) for o, n in members if n.top]
+        if not items or not items[0][1].bullet[0]:
+            continue
+        ok = all(o.bullet == n.bullet for o, n in items) and len({o.list_id for o, _ in items}) == 1
+        if ok:
+            continue
+        span = {"startIndex": items[0][0].start, "endIndex": items[-1][0].end, "tabId": tab}
+        reqs.append({"deleteParagraphBullets": {"range": span}})
+        reqs.append({"createParagraphBullets": {"range": span, "bulletPreset": "NUMBERED_DECIMAL_ALPHA_ROMAN"}})
+        first, last = items[0][0].start, items[-1][0].end
+        nested = []   # [start, end, preset] runs of adjacent nested items
+        for o, n in members:
+            rebuilt.add(id(n))
+            if n.top or not (first <= o.start < last):
+                continue
+            rng = {"startIndex": o.start, "endIndex": o.end, "tabId": tab}
+            # a continuation paragraph is indented under its item, as the importer does
+            indent = 36 if (n.text and not n.bullet) else 0
+            reqs.append({"deleteParagraphBullets": {"range": rng}})
+            reqs.append({"updateParagraphStyle": {"range": rng, "paragraphStyle": {
+                "indentStart": {"magnitude": indent, "unit": "PT"}, "indentFirstLine": {"magnitude": 0, "unit": "PT"}},
+                "fields": "indentStart,indentFirstLine"}})
+            if n.bullet:
+                preset = "NUMBERED_DECIMAL_ALPHA_ROMAN" if n.bullet[0] else "BULLET_DISC_CIRCLE_SQUARE"
+                if nested and nested[-1][1] == o.start and nested[-1][2] == preset:
+                    nested[-1][1] = o.end
+                else:
+                    nested.append([o.start, o.end, preset])
+                if n.bullet[1] != 0:
+                    plan.notes.append("nested bullet not created for %r; set its level by hand" % n)
+        for st, en, preset in nested:
+            reqs.append({"createParagraphBullets": {"range": {"startIndex": st, "endIndex": en, "tabId": tab},
+                                                    "bulletPreset": preset}})
+        plan.notes.append("numbered list rebuilt as one list: %r" % items[0][1])
+    return rebuilt, reqs
 
 
 def coalesce(reqs):

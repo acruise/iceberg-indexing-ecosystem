@@ -3,7 +3,7 @@
 *A condensed form of the [proposal on sidecars](sidecars.md), for circulation. The full proposal remains the reference; where the two differ, the difference is an omission, not a change of design.*
 
 **Author:** Alex Cruise  
-**Updated:** November 18, 2026  
+**Updated:** November 24, 2026  
 **Status:** draft for discussion on the Iceberg dev list
 
 Iceberg's table specification already contains a class of files under several names: table and partition statistics files, position delete files, Puffin files of deletion vectors, and in version 4 column files. This proposal gives the class one name, one definition and one specification template, so that the next member of the class is specified, maintained and reasoned about the way the last ones should have been. It does not change the format, or the behavior of any conforming implementation.
@@ -42,7 +42,7 @@ Metadata files are excluded although they share the properties below. A metadata
 
 Every kind of sidecar states six properties:
 
-1. **Subjects and scope:** a data file, a group of data files, a manifest, a snapshot or the table.
+1. **Subjects, scope and derivation:** a data file, a group of data files, a manifest, a snapshot or the table; and whether the content is derived from its subjects or is the only record of what it holds.
 2. **Binding:** how it identifies each subject, fixed at commit and verifiable by a reader.
 3. **Reference:** *referenced*, named by its subjects' metadata, or *discovered*, found by another route.
 4. **Reliance:** whether a reader that does not support the kind may ignore it or must refuse.
@@ -73,7 +73,7 @@ The proposal succeeds if the next kind of sidecar is specified in fewer words th
 
 | Property or slot | Column files (version 4 draft, as read in November 2026) |
 |---|---|
-| Subjects and scope | A data file, or a leaf manifest |
+| Subjects, scope and derivation | A data file, or a leaf manifest; authoritative |
 | Binding | By the subject's own entry |
 | Reference | Referenced, by `column_files`, which lists the field ids each carries |
 | Reliance | Required for readers that project any of those field ids; ignorable otherwise |

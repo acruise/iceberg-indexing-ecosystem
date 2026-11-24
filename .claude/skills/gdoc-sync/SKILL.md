@@ -32,8 +32,11 @@ Then check comments with Drive `read_file_content` and `includeComments: true`.
 Known limits, which the tool reports or refuses rather than guesses at:
 
 - New code blocks become 9pt Roboto Mono paragraphs, since the API cannot create the Docs code-block element.
-- Nested bullets are created at the top level, with a note.
+- Nested bullets are created at the top level, indented under their item, with a note; the tool then accepts them as they are. Pressing Tab on each in Docs nests them properly.
+- A numbered list is kept as one Docs list, so it counts 1, 2, 3. When a new item is added, or its items lie in more than one Docs list, the tool rebuilds the whole list in one request and then removes the bullets from the blank, continuation and nested paragraphs between items.
+- When a list item is replaced by a new one, the text phase can leave the old item as an empty paragraph, which the tool tolerates as a blank separator. Look for an empty numbered item after such a change, and delete it by hand.
 - A paragraph that continues a list item is unbulleted, as the importer renders it.
+- A Markdown link to a heading (`#9-changes-in-three-phases`) becomes a Docs heading link, matched by GitHub's slug of the heading text. The importer leaves such links as dead `#…` URLs, which the tool treats as unresolved and replaces.
 - Block quotes (the proposal's `> **TODO**` notes) become ordinary paragraphs; their bold lead-in carries the distinction.
 - A new table whose preceding paragraph is also new waits a round, so it is inserted after the text phase has created that paragraph.
 - A change in a table's column count is refused; adjust that table by hand.

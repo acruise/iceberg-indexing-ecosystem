@@ -2,7 +2,7 @@
 
 *A companion to the [note on contracts](README.md). It argues that Iceberg's single, table-wide format version fences every feature more heavily than most features need, that this pushes the project toward infrequent releases that bundle unrelated changes, and that the dimensions the note defines are enough to say exactly when an implementation that lacks a feature may still proceed. It also takes up the Puffin proposal's open question on compatible minor revisions of a blob type, which is the same question asked of a smaller structure.*
 
-**Status:** working note, November 11, 2026. Specification text is quoted from apache/iceberg `main` at commit `26c9544`. Statements about other formats are drawn from the [survey of prior art](prior-art.md), which pins its sources.
+**Status:** working note, November 24, 2026. Specification text is quoted from apache/iceberg `main` at commit `26c9544`. Statements about other formats are drawn from the [survey of prior art](prior-art.md), which pins its sources.
 
 ## The rule today
 
@@ -211,6 +211,8 @@ Every feature has a descriptor with a common envelope and a body whose schema de
 | `definition` | The normative description, in prose. It is authoritative, and it states which of its rules the fields below do not express |
 | `reliance` | For each of reading, writing and maintenance, whether a component lacking the feature may proceed, with any condition (the fields a read projects, the files an operation touches) |
 | `refusal-scope` | What a refusal covers: a unit, a data file, a snapshot or the table. Named to keep it apart from the Puffin descriptor's `scope`, which says what a blob is bound to. |
+| `scope` | What the feature's structures are bound to and make claims about: a row or unit, a field, a data file, a group of data files, a metadata file, a commit, a snapshot, the table, or another table across a reference. Empty for a feature that adds rules but no structures ([scope and kind](#scope-and-kind)) |
+| `kind` | Whether those structures are *derived* from what they are bound to, and so can be recomputed and dropped without loss, or *authoritative*, the only record of what they hold; `rule` for a feature that adds no structures |
 | `depends-on` | Features that adopting this one adopts |
 | `incompatible-with` | Features that may not be used together with this one, each with the relation over which the incompatibility holds: on the same object, or across a reference such as a table that is the source or the storage table of a materialized view ([incompatibilities](#incompatibilities)) |
 | `spec-versions` | For each specification the feature touches, the range of versions it is defined against, and the named versions whose sets include it |
@@ -268,6 +270,16 @@ A feature may also need to say that it cannot be combined with another, and the 
 2. **Either side's declaration suffices.** A newer feature can declare its incompatibility with an older one, and the older one cannot know of the newer, so a component checks the union of the two declarations.
 3. **The check runs over the closure.** Because the [closure of features in use](#features-that-span-specifications) follows references from a view to the tables it reads, an incompatibility across a reference is visible to a component evaluating either object, and a component that finds two incompatible features already in place refuses rather than choosing one.
 4. **Partial incompatibilities are declared whole.** Where two features conflict only under some conditions, the descriptor declares the incompatibility unconditionally, and the normative text says when an implementer who has read it may combine them, as the rule on [normative text](#normative-text-and-what-the-descriptor-does-not-say) requires of anything the declarations cannot express.
+
+#### Scope and kind
+
+The Puffin proposal's case for blobs bound to single data files rests on two properties together. Such a blob is bound to a file that never changes, and it is derived from that file's bytes alone, so nothing a later commit does can make it false: an unaware writer can orphan it, and nothing worse. A structure that makes a claim about a snapshot or the whole table has neither property. Every later commit can falsify it, and it stays correct only if every writer either keeps it true or removes it. The `scope` and `kind` fields declare where a feature stands, and the two together predict most of its reliance:
+
+1. **Derived, and bound to something immutable** (a data file, a commit): ignorable for reading and writing, under conditions 3 and 4, since it can neither assert more than its subject holds nor become false. Data-file-scoped blobs are of this kind.
+2. **Authoritative, at any scope:** required for writing, since a writer that does not understand it can lose the only record of what it holds. Deletion vectors and column files are file-scoped and authoritative, and avoid the hazards of snapshot scope only to take on rules for replacement and retry.
+3. **Bound to a snapshot or the table, and asserting something about every row:** either required of every writer, who must keep the assertion true, or allowed to go stale, in which case its consumers must be able to tell. Version 4's constraint statuses take the first course, since the draft says that operations on a table with constraints "must recompute the constraint statuses". A snapshot-pinned index ([V14](problems.md#v14-each-rewrite-disables-a-snapshot-pinned-index-until-it-is-rebuilt)) and a materialized view's refresh state take the second.
+
+The fields summarize; the conditions decide. [Compaction maps](compaction-maps.md#3-as-a-feature) show the limit of the summary: a map is authoritative, since only the rewrite knows where each row went, yet ignorable by writers, because its loss is detectable and leaves a writer where it would have been without one. A feature whose fields suggest one classification and whose conditions give another is declared by the conditions, and its normative text says why. For a feature whose structures are sidecars, both fields are read from the first property of its [kind of sidecar](sidecars.md#the-six-properties).
 
 #### Configuration
 
