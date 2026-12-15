@@ -211,6 +211,28 @@ final case class AppendRow(id: Int, partition: Int = 0, override val table: Stri
   def effect(rows: Vector[Int]): Vector[Int] = (rows :+ id).sorted
 }
 
+/** An append of several rows, one new data file per partition named: a batch load, or one micro-batch of a stream. */
+final case class AppendRows(rows: Vector[(Int, Vector[Int])]) extends Op {
+  val label: String = s"append(${rows.flatMap(_._2).mkString(",")})"
+
+  def plan(base: Snapshot): Option[Plan] = Some(Plan(SnapshotOp.Append, addedRows = rows))
+
+  def effect(rows0: Vector[Int]): Vector[Int] = (rows0 ++ rows.flatMap(_._2)).sorted
+}
+
+/** A blind upsert, as a streaming writer in upsert mode commits it: an equality delete of the old key and the new
+  * version of the row in one `overwrite` snapshot, without reading the table. The new data file has the snapshot's
+  * sequence number, so the equality delete written with it does not apply to it.
+  */
+final case class UpsertByEquality(id: Int, to: Int, partition: Int = 0) extends Op {
+  val label: String = s"eq-upsert($id->$to)"
+
+  def plan(base: Snapshot): Option[Plan] =
+    Some(Plan(SnapshotOp.Overwrite, addedRows = Vector(partition -> Vector(to)), eqDeletes = Vector(PlannedEq(Some(partition), Set(id)))))
+
+  def effect(rows: Vector[Int]): Vector[Int] = (rows.filterNot(_ == id) :+ to).sorted
+}
+
 /** Snapshot expiration retaining the last `retainLast` snapshots. It commits table metadata but no snapshot, so it
   * never causes a retry; what it changes is how much history a later retry can see. Deleting the files that only
   * expired snapshots referenced is not modeled.

@@ -54,7 +54,7 @@ Rules that apply to one kind alone go into seven fixed slots, each written as "n
 ## Two constraints that already hold
 
 1. **A required sidecar MUST be referenced from the metadata of every subject that requires it, and MUST be live in every snapshot in which any of those subjects is live.** Its reachability is then exactly the union of its subjects', and maintenance keeps and collects it correctly without knowing its kind. Position delete files, deletion vectors and column files all satisfy this by being committed with the subjects they are first required for; the weaker wording admits a sidecar that a rewrite carries forward or that several subjects share, at the cost of a retry condition, since a commit that removes a sidecar's last subject must not race one that adds a reference to it.
-2. **A discovered sidecar MUST be ignorable.** Whether a discovered sidecar exists at a snapshot is decided when the snapshot is read, not when it was committed, so two reads of one snapshot may differ. That is tolerable only if no reader's answer depends on it.
+2. **A discovered sidecar MUST be ignorable for reading.** Whether a discovered sidecar exists at a snapshot is decided when the snapshot is read, not when it was committed, so two reads of one snapshot may differ. That is tolerable only if no reader's answer depends on it.
 
 ## Keeping the abstraction small
 
@@ -65,7 +65,7 @@ A new abstraction can *leak*, so that the wire format carries the abstraction ra
 3. **Promotion requires two users.** A slot rule becomes a common property only when two kinds fill it the same way and a third is expected to.
 4. **Empty slots are stated, not filled.** "None" records a decision; silence leaves the next implementer to guess.
 5. **The class stays narrow.** The label earns its keep through what it says about reachability and lifecycle, and would say less if it covered more.
-6. **It is not a plug-in system.** Run-time discovery and registries of kinds are out of scope.
+6. **Plug-ins are an orthogonal question.** The definition neither supplies run-time discovery and registries of kinds nor rules them out. That mechanism belongs to the note on [versioning by feature](feature-versioning.md), which applies to kinds of sidecar as it does to data file formats and Puffin blob types.
 
 The proposal succeeds if the next kind of sidecar is specified in fewer words than the last, and if maintenance that knows only the two constraints keeps and collects it correctly without being taught about it.
 

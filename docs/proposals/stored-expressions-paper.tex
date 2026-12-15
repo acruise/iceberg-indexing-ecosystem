@@ -1,0 +1,361 @@
+% The Environment Problem in Shared Table Formats
+% Paper-form respin of stored-expressions-essay.md.
+%
+% Build:  tectonic stored-expressions-paper.tex
+%    or:  latexmk -pdf stored-expressions-paper.tex
+%
+% The class options are venue-neutral. For an ACM venue, remove `nonacm` and add
+% the venue's copyright block; for a SIGPLAN venue, replace `sigconf` with `sigplan`.
+\documentclass[sigconf,nonacm]{acmart}
+
+\usepackage{tabularx}
+\usepackage{enumitem}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\reads}{\mathcal{R}}
+\newcommand{\does}{\mathcal{E}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\emergencystretch=3em
+
+\begin{document}
+
+\title{The Environment Problem in Shared Table Formats}
+\subtitle{Hidden Inputs of Stored Expressions and a Record of Evaluation Context}
+
+\author{Alex Cruise}
+\affiliation{\institution{Cloudera Inc.}\country{Canada}}
+\email{alex@cluonflux.com}
+
+\begin{abstract}
+Shared table formats such as Apache Iceberg permit independently developed software, of which query engines from several vendors are the most visible example, to read, write and rewrite one table over a period of years without major risk of data loss or corruption, a remarkable result given that no single party tests the combination. The draft of version 4 of the Iceberg specification adds expressions to table metadata, as default values, \code{CHECK} constraints and per-file statistics. The examples given for these features are often simple expressions: a reference to a field, or a comparison of a field with a constant, but the expressions that users write for their own tables need not be so simple. A user writes an expression once and expects it to have one meaning, yet every evaluation can depend on inputs that its text does not mention, e.g., the current time, sources of entropy, the locale, the release of the time zone database, session configuration and each program's implementation of a function---and two evaluations can disagree without any difference of vendor or release and without the passage of time, as when the driver and the executors of one Spark query run in different environments. The analysis in this paper is structurally similar to that of the \emph{environment problem}, which Moses described for Lisp in 1970, and is aimed at a much broader arena. Understanding what a program will do remains important, but the distinction between what an author intended and what a program means turns out to have much deeper implications. The problem arises both when the result of evaluating an expression is stored and when the expression itself is stored. The former is the more familiar hazard, since a file statistic is a record of one evaluation in one context, and a reader cannot reuse it without reproducing that context. The latter incurs the same kind of risk one step earlier: metadata keeps the text of the expression, and few of the systems examined here allow its author even to declare the context intended for its evaluation, let alone detect and preserve that context automatically. Four worked cases, two of them reproduced in released versions of Apache Spark, show a reader omitting qualifying rows without an error. Existing classifications such as \emph{deterministic} and \emph{immutable} are motivated by analysis of this kind and in many cases fall short of it, because a label that one engine assigns for its own planning does not say which inputs another evaluation would have to match. The paper proposes that each function declare what it reads and what it may do, with an undeclared function assumed to read everything and do anything, and that table metadata record the context intended for each expression and the context that produced each stored result. A reader whose environment differs declines to use the result, which costs time and preserves correctness. Because expressions are trees of named functions without loops or recursion, the analysis is a single pass, as sound as the declarations are accurate.
+\end{abstract}
+
+\keywords{table formats, data lakes, Apache Iceberg, stored expressions, coeffects, effects, reproducibility, collation, time zones}
+
+\maketitle
+
+\section{Introduction}
+
+Table formats such as Delta Lake~\cite{armbrust2020} and Apache Iceberg~\cite{icebergspec} specify which data files and metadata files constitute a table, so that several engines (Spark, Trino, Flink and others) can read and write the same table without any one of them owning it. The clients of a table are not all query engines. Ingestion services and scheduled maintenance jobs, and more generally any application that embeds a client library of the table format, read and write tables as well, and everything that follows applies to them; this paper uses \emph{engine} for all such software. An engine from one vendor deletes rows, an engine from another compacts the files that held them, and each does so in a commit that the others must honor, although the vendors cannot have tested against one another's future releases. A classical database, by contrast, is one vendor's product, and the vendor controls which versions of its software may operate on which versions of its stored data.
+
+As of late 2026, the draft of version 4 of the Iceberg specification stores expressions in table metadata: default values computed by an expression, \code{CHECK} constraints, and statistics about the value of an expression over each file. Index definitions and materialized views are proposed to follow~\cite{icebergmv}. Each of these is stored as table metadata and is then evaluated by every engine that reads or writes the table, possibly years later and in a release that did not exist when the expression was stored. The results of those evaluations are stored in turn, and other evaluations rely on them. Two evaluations need not come from different engines, or from different releases of one engine, to disagree: Section~\ref{sec:formats} lists the ways in which they can differ, and two hosts running one release under one configuration are among them.
+
+The examples given for these features in proposals and documentation are for the most part simple expressions: a reference to a field, or one function applied to a field. Many of them are functions of the columns that they name and of nothing else, and an engine that is the only evaluator of its own expressions seldom gives its users reason to doubt that the same holds in general. The expressions that users store in production tables are less uniform, and which inputs an expression has depends on the functions that it calls. A comparison such as \code{quantity > 0} has none beyond its column. An expression that calls \code{current\_date} plainly reads the clock and the session time zone, and one that calls \code{uuid()} plainly draws on a source of entropy, although nothing in table metadata declares that either does. Other dependencies are surprising: in some engines the value of \code{lower(city)} depends on the locale of the evaluating process, and the value of \code{cast(event\_ts AS date)} depends on the session time zone and on the release of the time zone database bundled with the runtime. Each engine's implementation of a function is a further input, of every expression that calls the function. The surprising dependencies are easily overlooked: Section~\ref{sec:sort} gives familiar instances from outside databases, and Section~\ref{sec:lower} describes a release of a widely used engine in which a source comment states that case mapping is independent of the locale while the function depends on it. When a writer stores a result computed under one set of these inputs and a reader compares it with a value computed under another, the reader can conclude that a file does not contain matching rows when it does. Neither engine reports an error, and the query returns an incomplete result. For a database this is the most serious class of defect, since correctness ranks ahead of performance and availability, and an incorrect result, unlike a crash, is not visible to the user who receives it.
+
+The thesis of this paper is that these hidden inputs have the structure of a problem that programming language research identified in 1970 and has studied since, the \emph{environment problem}\footnote{The name is from the subtitle of Moses's memo, ``Why the FUNARG Problem Should be Called the Environment Problem.'' Section~\ref{sec:background} gives the history.}: the question of which environment gives meaning to the free names in a piece of code that is evaluated away from the place where it was written~\cite{moses1970}. The arena here is much broader than a single running program. Knowing what an expression will do when it is evaluated remains necessary, and the distinction between what its author intended and what it means in a particular evaluation proves to have the deeper consequences (Section~\ref{sec:context}). The work on implicit parameters~\cite{lewis2000}, coeffects~\cite{petricek2014} and staged computation~\cite{taha1997,davies2001} supplies vocabulary for it. The vocabulary that databases use at present (\emph{deterministic}, \emph{immutable}, \emph{volatile}) was designed for an engine that expects to be the only evaluator of an expression, in an environment that it controls, and it does not carry enough information for an evaluation made anywhere else.
+
+The paper makes the following contributions.
+\begin{enumerate}[leftmargin=*]
+  \item It characterizes four ways in which the evaluator of a stored expression can differ from its writer (Section~\ref{sec:formats}), and relates them to the stages through which code passes between intent and execution (Section~\ref{sec:context}).
+  \item It presents four cases in which a reader omits qualifying rows without an error (Section~\ref{sec:failures}). Two are reproduced in released versions of Apache Spark, and one of those was reported as SPARK-62544~\cite{spark62544}; the other two are constructed from the documented behavior of the time zone database, Trino and Spark.
+  \item It argues that a stored result is a record of one evaluation and that reuse of such a result is memoization, the validity of which depends on inputs that current metadata does not list (Section~\ref{sec:memo}).
+  \item It compares the database and programming language vocabularies for these concerns and identifies the concern that both treat least thoroughly (Section~\ref{sec:vocab}).
+  \item It proposes declared inputs and recorded context for stored expressions, and shows why the analysis is tractable for expressions although it is undecidable for programs in general (Section~\ref{sec:proposal}).
+\end{enumerate}
+
+This is a position paper. The specification-level detail of the proposal, including a candidate vocabulary and admission rules for each Iceberg feature, is in a separate proposal to the Iceberg community~\cite{cruise2026}. No implementation of the proposal is evaluated here, and Section~\ref{sec:limits} states the conditions under which its conclusions would not hold.
+
+\section{A Motivating Failure}
+\label{sec:sort}
+
+I once built a product that detected configuration drift among servers that were expected to be identical. An agent on each server built an index of the filesystem and sent each new index to a service as a compressed delta against the previous one. Delta compression is effective only when the two inputs list their entries in the same order, so the agent sorted the index with the Unix \code{sort} utility before compressing it.
+
+One customer operated a cluster in which some nodes ran with \code{LANG=C} and the rest with \code{LANG=en\_US.UTF-8}. The \code{sort} utility orders its input by the collation rules of the locale that it finds in its process environment~\cite{gnusort}. Under the first setting, \code{Makefile} precedes \code{README} and both precede \code{build.sh}, which is the order of their bytes; under the second, \code{build.sh} comes first, because the locale's rules ignore case at the first level of comparison. Indexes from the two groups of nodes could not be compared with each other. The product existed because machines differ from one another and from their own past, and its agent had been written as though the machines on which it ran would not.
+
+The same class of defect is widely documented outside the shell. In Java, \code{"TITLE".toLowerCase()} returns \code{t\i{}tle}, with a dotless~\i{}, on a virtual machine whose default locale is Turkish~\cite{javadocstring}. In C, after a call to \code{setlocale}, \code{printf("\%f")} writes \code{3,140000} under a German locale, because POSIX takes the decimal separator from the current locale~\cite{posixfprintf}. In most languages, formatting a timestamp without specifying a time zone uses the zone of the host.
+
+Three observations from the \code{sort} case recur throughout this paper.
+\begin{enumerate}[label=O\arabic*.,ref=O\arabic*,leftmargin=*]
+  \item\label{obs:inputs} \emph{Most computations have inputs that their code does not mention.} The locale was an argument to \code{sort} as much as the list of files was.
+  \item\label{obs:places} \emph{Code runs in more kinds of places than its author considers.} The agent's author had assumed that the only differences between nodes that mattered were those that the product was designed to detect.
+  \item\label{obs:record} \emph{A stored result is a record of one evaluation, made at one time in one context.} A sorted index can be compared only with indexes sorted under the same rules, and the indexes did not record which rules had been used.
+\end{enumerate}
+
+An input of the kind in~\ref{obs:inputs} is not observable while every evaluation binds it to the same value, which is the usual condition for software deployed from one image by one team and replaced before its hosts diverge. Shared table formats remove that condition.
+
+\section{Background}
+\label{sec:background}
+
+\subsection{Two Senses of Environment}
+
+Moses's 1970 memo~\cite{moses1970} concerns a difficulty that Lisp implementers knew as the FUNARG problem. A function passed from one part of a program to another could resolve its free variables either in the bindings of the place where it was defined or in those of the place where it was called, with different results whenever the two differed. Moses proposed that the difficulty be called the environment problem.
+
+The word \emph{environment} has two senses that are relevant here. To a language implementer it is the set of bindings that give values to the names that a piece of code leaves free. To an operator it is the state of the host and process that surround a running program: its locale, its time zone, and the versions of its installed libraries. Code bundled with an environment in the first sense is a \emph{closure}; resolving a name in the bindings that are current at the moment of the call is \emph{dynamic scope}; and fixing the binding in the program text is \emph{lexical scope}. Table~\ref{tab:senses} gives the correspondence between the two senses. Where the distinction matters below, \emph{bindings} denotes the first sense and \emph{host} the second, and \emph{environment} denotes both together.
+
+\begin{table}[t]
+  \caption{Correspondence between the two senses of \emph{environment}.}
+  \label{tab:senses}
+  \small
+  \begin{tabularx}{\columnwidth}{@{}YY@{}}
+    \toprule
+    In a language & On a host \\
+    \midrule
+    A free variable: a name that the code uses and does not define & A setting that the code reads and does not mention, such as the locale \\
+    \addlinespace
+    The bindings in scope & The process's environment variables, its session settings, and the tables shipped with its runtime \\
+    \addlinespace
+    Dynamic scope: the caller's bindings apply & \code{sort} takes \code{LANG} from the process that started it \\
+    \addlinespace
+    Lexical scope: the binding is fixed in the text & \code{LC\_ALL=C sort}, or \code{toLowerCase(Locale.ROOT)} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+The last row of the table suggests that a hidden input on a host has the same remedy as a free variable in a program, which is to fix the binding in the text. For programs the remedy succeeded: lexical scope prevailed in language design because a reader can then determine what a piece of code means from the code alone. For hosts the remedy is incomplete. A host has more settings than an author can enumerate, and an author's judgment of which settings matter is unreliable, since the inputs that cause failures are usually those that the author did not know the code read. Section~\ref{sec:proposal} therefore proposes a form of the remedy that remains safe while the list of inputs is incomplete.
+
+\subsection{Coeffects, Effects and Stages}
+
+Lewis et al.~\cite{lewis2000} gave dynamically scoped variables static types, as \emph{implicit parameters}, so that the type of a function could state what the function reads from its surroundings. Petricek, Orchard and Mycroft~\cite{petricek2014} generalized the idea into \emph{coeffects}, an account of what a computation requires of its context, which complements the better-known notion of \emph{effects}, an account of what a computation does to its context. Taha and Sheard~\cite{taha1997}, working on programs that generate code in one stage for execution in a later one, used the term \emph{cross-stage persistence} for the question of what a value from the earlier stage means when the later stage runs. That question is the formal antecedent of~\ref{obs:places}.
+
+State can be described as an effect and a coeffect acting as a pair: an expression has state when one evaluation of it leaves a value (an effect) that a later evaluation reads (a coeffect), so that its result depends on how many times it has been evaluated and in what order. A counter is the simplest example, and a random number generator is another, since each draw advances the hidden value from which the next draw starts.
+
+In these terms a pure function is the case in which both the set of coeffects and the set of effects are empty, whether or not anyone has written the sets down. Purity is one corner of a space in which every expression has a position, and~\ref{obs:inputs} is the claim that the set of coeffects is empty less often than authors assume.
+
+\section{Classical Databases: Defenses for a Single Evaluator}
+\label{sec:classical}
+
+For most of their history, databases evaluated code in the place where they received it. A query arrives in a session, the engine resolves everything that the query reads against that session's settings and the server's own tables, and the query runs to completion in one process before those can change. What is stored is data. The number of environments that any one expression encounters stays close to one.
+
+Transactions supply much of the protection. A query reads state that other sessions may be changing, which makes the rest of the database one more input that the query does not mention. Isolation pins that input by giving each statement or transaction a single consistent state to read. Derived structures are kept consistent with the data by the same mechanism: an index entry is written in the same transaction as the row that it describes. The guarantee covers the state that the database manages, for as long as one system manages all of it. The host's locale and its time zone tables are not part of any transaction.
+
+Where the problems of this paper appeared anyway, databases addressed them one case at a time:
+\begin{itemize}[leftmargin=*]
+  \item \emph{Aggregates and window functions} carry state from row to row, and for some of them the order of the rows changes the result. Engines treat them as a separate category: the engine creates the accumulator, feeds it rows and merges partial results from parallel workers.
+  \item \emph{The clock is pinned.} SQL-92 requires that if a statement refers to the current time more than once, ``all such references are effectively evaluated simultaneously''~\cite{sql92}.
+  \item \emph{Functions such as \code{random()}}, whose generator is state that the engine does not manage, are marked volatile, and optimizers do not rearrange a query around them.
+  \item \emph{Collation moved into the schema.} A text column can declare its collation, so that comparisons and indexes on it follow the column's rules whatever the session's locale. What is recorded is the name of the rules and not their content.
+  \item \emph{Stored code requires a label.} Where a database stores code for later evaluation, as in an index over an expression, it requires that every function involved be labeled pure, which PostgreSQL calls \code{IMMUTABLE}.
+\end{itemize}
+
+The last of these defenses is unsound in practice, because the label is a promise by the function's author that the database does not verify. The PostgreSQL documentation states that ``a common error is to label a function \code{IMMUTABLE} when its results depend on a configuration parameter''~\cite{pgvolatility}. The environment can also change beneath a function that was labeled correctly. In 2018, version 2.28 of the GNU C library changed the sort order of many locales, and PostgreSQL indexes on text that had been built under the old order disagreed with queries that ran under the new one~\cite{pglocale}. The symptoms were rows returned in the wrong order and rows that index lookups failed to find, on databases in which the only change was an operating system upgrade. An index was thus shown to be a record of one evaluation of a sort order (\ref{obs:record}). PostgreSQL subsequently began to record the version of each collation's rules and to warn when the system's version differs~\cite{pgaltercollation}; that is, it began to record the environment.
+
+\section{Shared Table Formats}
+\label{sec:formats}
+
+The defenses of Section~\ref{sec:classical} assume a single owner and a single environment. Data lakes do not satisfy that assumption. They keep data as files in shared storage and bring compute to it separately, often as a cluster that is started for one job and then shut down, so that readers and writers are routinely separate systems, with several instances and several kinds of each. A table format adds a specification of how those systems change a table's existing contents, and a catalog whose transactions protect the pointer to the table's current snapshot. Those transactions do not extend to the environments of the engines that read and write through the catalog.
+
+The authors of the table formats were careful to define what the shared structures mean. Where Iceberg needed a function of its own, it specified the function exactly: the transform that assigns rows to hash buckets specifies the hash algorithm and the serialization of each type before hashing, so that every engine assigns a given row to the same bucket~\cite{icebergspec}. Stored expressions depart from that practice, because they admit functions whose meaning the table format does not define, and the environment of each evaluator is admitted with them.
+
+The evaluator of a stored expression can differ from its writer in at least four ways, listed here in order of increasing difficulty of detection.
+\begin{enumerate}[label=D\arabic*.,ref=D\arabic*,leftmargin=*]
+  \item\label{d:vendor} A different vendor's engine, with its own implementation of every function.
+  \item\label{d:release} A different release of the same engine, or of the runtime beneath it, with different Unicode tables, a different release of the time zone database or a different implementation of a numeric function.
+  \item\label{d:config} The same release configured differently. A session time zone is one setting among hundreds.
+  \item\label{d:host} The same release with the same configuration, on a host that supplies different defaults, as in Section~\ref{sec:sort}.
+\end{enumerate}
+
+Only~\ref{d:vendor} requires a second engine. Difference~\ref{d:host} is also the least stable: the default locale of a Java virtual machine comes from the operating system unless something overrides it, and any library loaded into the process may call \code{Locale.setDefault} at any time, after which every evaluation in that process observes the new value.
+
+\section{Four Cases of Omitted Rows}
+\label{sec:failures}
+
+\subsection{A Revision of the Time Zone Database}
+\label{sec:tz}
+
+British Columbia moved to permanent UTC$-$7 on 9 March 2026, and release \code{2026b} of the IANA time zone database, published on 22 April 2026, was the first to record the change~\cite{tznews}. Suppose that a writer with the new release, working in the zone \code{America/Vancouver}, computes per-file statistics over \code{cast(event\_ts AS date)} and records that the events in a file all fall on 2~November. A reader with an earlier release requests the events of 1~November. Under the reader's rules, which return the zone to UTC$-$8 on that date, one of the events in the file occurred at 23:30 on the 1st; under the writer's rules, the same instant is 00:30 on the 2nd. The reader relies on the statistics, concludes that the file does not hold rows from the 1st, and omits it. Each engine computed correctly from the rules that it had. The time zone database is revised several times a year, so some pair of deployed releases differs in this way at most times. This case is an instance of~\ref{d:release}.
+
+\subsection{Locale-Dependent Case Mapping in Spark}
+\label{sec:lower}
+
+Before version 4.0, Spark's \code{lower} function consulted the default locale of the Java virtual machine for any string that contained a non-ASCII character. Since version 4.0, Spark performs the mapping by default with the ICU library, in a method whose comment states that it uses ``the ICU root locale rules''~\cite{sparkcollation}. The ICU function that the method calls takes only the string, and ICU documents its casing as ``dependent on the default locale''~\cite{icuucharacter}. Turkish has two letters where English has one: a dotted pair, \code{\.{I}} and \code{i}, and a dotless pair, \code{I} and \code{\i{}}. Under Turkish rules the lowercase of the plain capital \code{I} is therefore the dotless \code{\i{}}, where the root locale gives \code{i}. In ICU 76.1, the release that Spark 4.0.0 bundles, that function maps \code{D\.{I}YARBAKIR} to \code{diyarbak\i{}r}, with a dotless \code{\i{}} before the final letter, when the default locale is Turkish and returns the root-locale result, \code{diyarbakir}, when it is English, and its result changes if the default changes while the process is running.
+
+The behavior is observable from end to end in every release that was tested, from 3.5.9 to 4.3.0. Started under a Turkish locale, \code{spark-sql} returns \code{z\"ur\i{}ch}, again with a dotless \code{\i{}}, for \code{lower('Z\"URICH')}; started under an English locale, it returns \code{z\"urich}. Two consequences follow.
+
+\begin{itemize}[leftmargin=*]
+  \item \emph{Across writers and readers.} A Bloom filter over \code{lower(city)} that is built on a host whose locale is Turkish contains \code{diyarbak\i{}r}. A query planned on a host with another locale probes for a different string, and the filter correctly reports that the file does not contain it.
+  \item \emph{Within one query.} Given a driver whose locale is Turkish and executors whose locale is English, a query with the predicate \code{lower(city) = lower('Z\"URICH')} does not return the row from a table that contains \code{Z\"URICH}, because the driver folds the constant to \code{z\"ur\i{}ch} while the executors map the column to \code{z\"urich}.
+\end{itemize}
+
+The defect was reported as SPARK-62544~\cite{spark62544}, and a correction that passes the root locale explicitly was proposed within a day~\cite{spark61075}. After the correction is released, a driver and its executors will agree whatever their locales. The correction cannot alter values of \code{lower(city)} that were stored under a Turkish locale before it, and those values will disagree with the results of the corrected function. This case is an instance of~\ref{d:host}, and after the correction it becomes an instance of~\ref{d:release} as well.
+
+\subsection{Integer Division in Trino and Spark}
+
+In Trino, the quotient of two integers is an integer, so \code{7 / 2} is \code{3}. In Spark, the same operator returns a floating-point number, and \code{7 / 2} is \code{3.5}. Suppose that a table keeps per-file statistics over \code{quantity / 2} and that Trino writes a file whose largest quantity is 7, recording a maximum of 3. A Spark query with the predicate \code{quantity / 2 > 3} compares its filter with that maximum and omits the file, although under Spark's arithmetic the row with quantity 7 qualifies. This case is an instance of~\ref{d:vendor}, and it is the kind that a specification can close alone, as Iceberg did for its bucket transform, by defining exactly what the operator computes.
+
+\subsection{Floating-Point Functions and the Java Runtime}
+\label{sec:float}
+
+The fourth case involves neither time zones nor text nor a second engine. Spark evaluates \code{sin} by calling \code{java.lang.Math.sin}~\cite{sparkmath}, and the specification of that class states that, ``unlike some of the numeric methods of class \code{StrictMath}, all implementations of the equivalent functions of class \code{Math} are not defined to return the bit-for-bit same results''~\cite{javadocmath}. A Java runtime may therefore replace the portable implementation with a faster one for the processor at hand, and runtimes differ in whether they do.
+
+Spark 3.5.9 supports Java 8, 11 and 17. On one host (macOS on a 64-bit ARM processor), with the Temurin builds of OpenJDK 11.0.30 and 17.0.9, \code{spark-sql} returns \code{0.9974949866040544} for \code{sin(1.5)} under Java~11 and \code{0.9974949866040543} under Java~17. A file of 2{,}000 rows was written under Java~11 with a column \code{x} that holds the multiples of 0.1 from $-100$ to $99.9$ and a column \code{s} that holds \code{sin(x)}. Read under Java~17 by the same release of Spark with the same configuration, 160 of the 2{,}000 stored values differ from \code{sin(x)} as the reader computes it, and the query \code{WHERE s = sin(-1.5)} returns no rows although the file contains the row for $-1.5$. Under Java~11 the same query returns that row. The column \code{s} stands here for any stored result of the expression, such as a bound in a file statistic or an entry in an index.
+
+A practitioner may object that an exact comparison of floating-point values is a misuse of them, as is an expectation that a floating-point \code{sum} returns the same value twice, since its result depends on the order in which the rows are added~\cite{goldberg1991}. The objection is sound for a query written by hand, and it does not dispose of the case, for two reasons. First, the comparison need not be written by a user. A planner that prunes files by a stored bound, or probes a Bloom filter, compares exactly on the user's behalf, and does so for range predicates as well as for equalities. Second, the knowledge behind the objection is acquired by experience. Nothing in the definition of \code{=} or of \code{sum}, as a user or a planner encounters it, states the conditions under which a floating-point result can be reproduced. The case therefore illustrates the paper's subject directly: an input that experienced practitioners know of and that the declaration of the function does not record.
+
+The population of affected tables has also grown. The business workloads for which relational databases were developed stored integers, fixed-point decimals, strings and dates, and had little use for floating-point columns. Over roughly the past fifteen years, data science and then machine learning have made floating-point values common in shared tables, as measurements, model features, scores and embedding vectors, and expressions over such columns are candidates for the stored statistics and indexes discussed here.
+
+This case is an instance of~\ref{d:release} in which the engine's release does not change at all, and the difference lies in the runtime beneath it. It was observed on one platform, and other combinations of operating system, processor and Java release were not tested; the specification quoted above permits the difference on any of them. Spark evaluates \code{exp}, \code{log} and \code{power} with \code{StrictMath}, whose results are fixed, so that within Spark the exposure is confined to the functions that still call \code{Math}, the trigonometric functions among them.
+
+\section{Stored Results and Memoization}
+\label{sec:memo}
+
+The cases of Sections~\ref{sec:tz} and~\ref{sec:lower} have a common structure. A comparison has two sides that were computed in different contexts: the writer applied the expression to the values in the table under the writer's bindings and stored the result, and the reader computed the other side from a constant in a predicate under its own. The reader then compared the two as though one context had produced both.
+
+Reusing a result in place of recomputing it is memoization. For a pure function, memoization is only an optimization, since no observer can distinguish a computed result from a retrieved one. Once a function reads anything from its surroundings, the decision to reuse a result changes the meaning of the program. A default value of \code{uuid()} that an engine evaluates once per statement and reuses gives every inserted row the same identifier, which is usually a defect; the SQL-92 rule about the clock is the same reuse made mandatory.
+
+\subsection{Reuse and Intent}
+
+A load job that marks every row with one batch identifier requires \code{uuid()} to behave as the clock does. The usual way to express that requirement is a common table expression:
+
+\begin{verbatim}
+INSERT INTO events
+WITH b AS (SELECT uuid() AS batch_id)
+SELECT s.*, b.batch_id
+  FROM staging s CROSS JOIN b
+UNION ALL
+SELECT l.*, b.batch_id
+  FROM late_arrivals l CROSS JOIN b;
+\end{verbatim}
+
+Whether the statement has the intended meaning depends on whether the engine treats the \code{WITH} clause as a binding or as a macro. PostgreSQL treats it as a binding: such queries ``are normally evaluated only once per execution of the parent query, even if they are referred to more than once''~\cite{pgwith}. Trino treats it as a macro and documents that the clause ``will be inlined anywhere the named relation is used''~\cite{trinowith}, so the two branches receive different identifiers. Spark behaved as Trino does until version 3.2, when the behavior was reported as a correctness defect and changed~\cite{spark36447}. A default stored in table metadata is in a weaker position than the query, because a stored default does not have syntax in which its author could state whether one value was intended for each row or for each write, and every engine that writes to the table must make the same choice.
+
+\subsection{Dependency Tracking}
+
+The fields that treat memoization rigorously treat it as the tracking of inputs. Adaptive functional programming~\cite{acar2002} records what each result read, so that a change to an input identifies exactly the results that it invalidates. Among the build systems surveyed by Mokhov, Mitchell and Peyton Jones~\cite{mokhov2018} is a family that stores a hash of every input with each result and verifies the hashes before reuse. A materialized view is a memoized query, and the check that decides whether its stored result may still be used is dependency tracking of that kind over the tables that it reads. A view defined over the last seven days has an input that such tracking omits, the clock, so a check that examines only the source tables judges the view fresh for as long as no new rows arrive.
+
+Engines make this error in practice. A Trino pull request that was open in November 2026 describes a materialized view over \code{now()} that the engine reports as fresh and refreshes incrementally, with incorrect rows~\cite{trino31509}. Trino recognizes \code{current\_timestamp} as a read of the clock, but \code{now()}, a synonym, is parsed as an ordinary function call and is not recognized. Trino's check is in effect a list of the constructs known to read the clock, consulted at each place where it matters. A declaration of what each function reads would not make the error impossible, since \code{now()} could be declared incorrectly, but it would move the question to a catalog of functions, where each entry is examined once for a narrow property.
+
+The draft Iceberg specification for materialized views~\cite{icebergmv} does not define a rule that such a view could violate. It treats the view's query as text in one engine's dialect, and it states that ``each engine decides when it can read a materialized view's storage table instead of evaluating the view query.'' The other features that store expressions cannot take that position: defaults, constraints, statistics over an expression and index inputs are each stored in table metadata and evaluated or relied upon by every engine that later reads or writes the table, and an engine cannot safely rely on a result whose derivation it has agreed to treat as opaque.
+
+The statistics of Section~\ref{sec:tz} have the same defect as the seven-day view in a more harmful form. They appear to be a cache that any reader could recompute and may therefore trust or discard. They were computed under one writer's time zone rules, which were not recorded, so a reader cannot recompute them with confidence that it will obtain the same values. They are a record in the sense of~\ref{obs:record}, and a reader that treats them as a cache omits rows.
+
+\section{Authoring Context and Intended Context}
+\label{sec:context}
+
+The hazard of a stored result is the easier of the two to recognize, since a cached value invites the question of what it was computed from. The stored expression raises the same question and has received less attention. Its text is also a record made in one context, that of its author, and table metadata keeps the text without any statement of the bindings that the author took for granted. The literature on closures suggests one remedy that does not work: capture the environment in which an expression was written and store it with the expression. Lexical scope fixes a binding in the text of the code, where its author chose it; it does not record whatever the author's host contained on the day of writing. The host on which the script of Section~\ref{sec:sort} was written had some locale, and recording it would not have helped, because the requirement was indifferent to the choice: the delta mechanism required only that every index in a comparison used the same order.
+
+Authorship is one of several stages through which code passes, each with its own surroundings (Table~\ref{tab:stages}). Only the first stage states what the code should do, and it is the only stage whose contents are lost unless someone records them. Each later stage is multiplied by at least four independent variables: how the surroundings are configured, which versions of their components are installed, when the code runs, and on which host. The differences~\ref{d:vendor}--\ref{d:host} are these variables as they appear at the last stage for one category of software. Davies and Pfenning's modal analysis of staged computation~\cite{davies2001} treats each stage as a possible world, and Lamport's happened-before relation~\cite{lamport1978} is the corresponding notion for what one process can know of another.
+
+\begin{table}[t]
+  \caption{Stages through which code passes, and the surroundings at each.}
+  \label{tab:stages}
+  \small
+  \begin{tabularx}{\columnwidth}{@{}>{\raggedright\arraybackslash}p{0.33\columnwidth}Y@{}}
+    \toprule
+    Stage & Surroundings \\
+    \midrule
+    Requirements and intent & The situations for which the code is intended \\
+    \addlinespace
+    Authorship & The author's host and session on the day of writing \\
+    \addlinespace
+    Local compilation or interpretation & The author's toolchain and its defaults \\
+    \addlinespace
+    Build, packaging and distribution & A build server, and the versions of bundled components such as the time zone database \\
+    \addlinespace
+    Execution & Each host and session that runs the code; for a stored expression, each engine that reads the table \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+What a stored expression must carry is therefore the first row of the table, the context for which it was intended, and that intention differs from one hidden input to the next. Three kinds of intention can be distinguished.
+\begin{enumerate}[label=B\arabic*.,ref=B\arabic*,leftmargin=*]
+  \item\label{b:expr} \emph{The input belongs to the expression.} A constraint stating that a stored date column equals the calendar date of a timestamp means the date in one particular time zone, permanently, whichever engine checks it.
+  \item\label{b:eval} \emph{The input belongs to the evaluator.} A filter over \code{now()} means the time at which it is evaluated, and fixing the value would defeat its purpose.
+  \item\label{b:group} \emph{The input requires agreement and not a particular value.} The sort order of Section~\ref{sec:sort} required only the same value among all evaluations that would later be compared. A reader that finds an index built under another collation should decline to use it.
+\end{enumerate}
+
+\section{Two Vocabularies}
+\label{sec:vocab}
+
+Researchers and practitioners in databases and in programming languages have each developed terms for parts of the environment problem, largely independently. Table~\ref{tab:vocab} compares them by concern. One concern is omitted deliberately: the interaction of code with external systems through events and requests.
+
+\begin{table*}[t]
+  \caption{Database and programming language vocabularies for parts of the environment problem.}
+  \label{tab:vocab}
+  \small
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.17\textwidth}>{\raggedright\arraybackslash}p{0.22\textwidth}>{\raggedright\arraybackslash}p{0.2\textwidth}Y@{}}
+    \toprule
+    Concern & Database term & Language term & Overlap and gap \\
+    \midrule
+    Does the result depend on anything other than the arguments? & \emph{Deterministic}, a routine characteristic in the SQL standard and the single flag in the Iceberg drafts & \emph{Pure}, or referentially transparent & The same idea, and one bit in both fields. Neither term states which inputs count: \code{lower} is deterministic on any one host. \\
+    \addlinespace
+    For how long does a result remain valid? & \emph{Immutable}, \emph{stable} and \emph{volatile} in PostgreSQL; the SQL-92 rule about the clock & Memoization and caching; in theory, stages and cross-stage persistence & Databases are ahead in practice, with a scale that optimizers use routinely. The scale covers time only, on one server, and glibc 2.28 showed that ``immutable'' held only until the library changed. \\
+    \addlinespace
+    Does the code change anything? & \code{READS SQL DATA} and \code{MODIFIES SQL DATA} in the SQL standard & Effects & The language notion is general; the database notion is enforced, and covers only the database's own data. \\
+    \addlinespace
+    Does a result depend on earlier evaluations and their order? & No general label; aggregates and window functions are a separate category, and the remainder is marked volatile & State & Databases handled the most common case by construction. Languages have the term, and types for it that compose with difficulty (Section~\ref{sec:related}). \\
+    \addlinespace
+    What else changes while this runs? & Isolation levels & Memory models and the disciplines of concurrent programming & Databases are well ahead, for the state that they manage. \\
+    \addlinespace
+    Can many reads and updates appear to others as one step? & Transactions & Software transactional memory & A long-standing strength of databases, which transactional memory adopted. \\
+    \addlinespace
+    Would another host, or the same host a year later, obtain the same result? & Collation versions in PostgreSQL, added after the glibc incident & Dynamic scope, implicit parameters, coeffects & The least developed row in both columns, and the one that a shared table format makes urgent. \\
+    \bottomrule
+  \end{tabularx}
+\end{table*}
+
+Each database label answers a specific question, such as whether an optimizer may fold a call into a constant or move it past a join, and answers it for an engine that expects to be the only evaluator. The labels are conclusions from which the evidence has been discarded. A reader in another environment needs different conclusions from the same evidence (whether it may rely on a file's statistics, or reuse a result a week later), and it cannot derive them from the label. A label such as \emph{deterministic} is a single bit, the answer to the question that the writer's optimizer asked about the writer's own environment. It does not say which inputs the function reads, so a reader cannot determine from it whether any of those inputs has a different value in the reader's environment, which is what the reader's questions turn on. The language terms are more general and, in common use, equally lossy: \emph{impure} does not distinguish a function that reads the time zone database from one that deletes files.
+
+An analysis of coeffects and effects retains the evidence. For each function it records what the function reads (the session's time zone, the clock, a version of the Unicode tables, its own earlier evaluations) and what it does, and it combines those sets over an expression. The labels of Table~\ref{tab:vocab} then become queries against the sets. An expression is deterministic for a given evaluator when everything that it reads is fixed for that evaluator, and immutable in PostgreSQL's sense when every such input has been fixed permanently. The last row of the table is answered in the same way: two engines agree on an expression when they bind each of its inputs to the same value, and where they disagree, the set identifies the input responsible.
+
+\section{Declared Inputs and Recorded Context}
+\label{sec:proposal}
+
+The proposal has two parts, one for each half of the problem. The specification-level version is in the companion proposal~\cite{cruise2026}.
+
+\subsection{Declared Inputs}
+
+In place of the single \code{deterministic} flag that the Iceberg specifications define at present, each function $f$ carries a declaration of the set $\reads_f$ of things that it reads and the set $\does_f$ of things that it can do. Let $\top$ denote the set of all coeffects or of all effects, as appropriate. The sets for an expression $e$ are computed over its tree:
+\begin{enumerate}[leftmargin=*]
+  \item A constant reads nothing and does nothing: $\reads(c) = \does(c) = \emptyset$.
+  \item A field reference reads that field of the current row.
+  \item An application $f(e_1, \ldots, e_n)$ reads $\reads_f \cup \bigcup_i \reads(e_i)$ and can do $\does_f \cup \bigcup_i \does(e_i)$, less whatever $f$ declares that it discharges. For example, \code{coalesce} discharges the possibility of a null in its earlier arguments if its last argument cannot be null.
+  \item A function without a declaration has $\reads_f = \does_f = \top$.
+\end{enumerate}
+
+Under rule~4, an author who declares nothing forfeits optimizations and retains correctness, which is the order of priorities that a database requires. Each declaration written later recovers some performance, and the remaining risk is a declaration that omits an input.
+
+\subsection{Recorded Context}
+
+The knowledge that an expression depends on a hidden input is insufficient. The readers in Sections~\ref{sec:tz} and~\ref{sec:lower} could have known that \code{cast(event\_ts AS date)} reads the time zone database and that \code{lower} reads a locale, and each would still have omitted rows, because each needed the specific release and the specific locale that the writer had used. The same holds for inputs unrelated to language or geography:
+\begin{itemize}[leftmargin=*]
+  \item \emph{Error mode.} Under Spark's \code{spark.sql.ansi.enabled}, an integer overflow or a malformed cast raises an error; without it, the arithmetic wraps and the cast returns null. Version 4.0 changed the default.
+  \item \emph{Name resolution.} The current catalog and schema determine which function an unqualified name refers to, so the same stored text can call different code in two sessions.
+  \item \emph{Floating point.} Java permits the results of functions such as \code{exp} and \code{pow} to differ in the last bit between implementations, which suffices to move a value across a boundary once it is rounded or sorted.
+  \item \emph{Decimal arithmetic.} The rules for the precision of a result differ between engines, so two engines can disagree about the last digits of a quotient.
+\end{itemize}
+
+The second part of the proposal is therefore to record the context, using identifiers on which implementations agree (a Unicode version, or a time zone database release such as \code{2026b}), in two places. With each stored expression, the metadata records the intended binding of each input, in one of the forms \ref{b:expr}--\ref{b:group}. With each stored result, it records the bindings that the writer used. The record can cover a whole file or a whole segment of an index, with one entry for all the values within it.
+
+Let $\rho_w$ be the context recorded with a stored result of $e$, and $\rho_r$ the context of a reader. The reader may rely on the result if $\rho_r(k) = \rho_w(k)$ for every $k \in \reads(e)$, or if it can construct an environment in which that holds, as an engine can usually change its error mode on request. Otherwise the reader declines the result and reads the files that it might have skipped, which costs time and leaves the query result correct. An expression that records nothing is analyzed as though it had been evaluated in an unknown context. Not every coeffect can be recorded usefully: another table can be recorded as a snapshot identifier, but the current time can be recorded only as the instant that a query bound, and entropy cannot be recorded.
+
+An identifier is weaker evidence than the value that it denotes, since two parties can resolve one name differently without either detecting it. Where the resolved value is small, as a UTC offset is, recording it beside the name permits a reader to detect the inconsistency.
+
+\subsection{Tractability}
+
+Neither part of the proposal would be practical for programs in general. By Rice's theorem~\cite{rice1953}, no algorithm decides any non-trivial semantic property of programs in a Turing-complete language, so an analysis must either reject some correct programs or approximate. SQL as a whole is not exempt, since recursive queries make it Turing-complete. Expressions as they are commonly stored are exempt: they are trees of named functions over columns and constants, without loops, recursion or variables, so every evaluation terminates, and $\reads(e)$ is found in one pass over the tree.
+
+The undecidable part is confined to the bodies of functions, which the proposal does not analyze. It accepts the declaration of the party that defined the function and applies rule~4 when there is none. A user-defined function whose declaration is absent therefore costs only performance. A function whose declaration is incorrect is outside the analysis, and conclusions about any expression that calls it are only as sound as that declaration. The companion proposal distinguishes declarations by source (the specification, an engine that checked the function body, an administrator, or the author) and suggests that a declaration on which a query result depends be required to come from one of the first three.
+
+The cost to users is small. Declarations attach to the functions in a catalog and are written once by the party that defines each function. An analyst who writes a predicate over \code{lower(city)} does not see a coeffect.
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Functional relational programming.} Moseley and Marks~\cite{moseley2006} argued that most of the difficulty of software arises from state, and proposed keeping all essential state in relations and writing the remainder as pure functions. Their design assumes a single infrastructure that both holds the state and evaluates the functions. It observes that a constraint that calls a user-defined function can be invalidated by a change to the function, and suggests treating function definitions as data; it does not consider readers and writers separated in space and time, each with its own environment beneath the functions. Small expressions stored with relational data are nonetheless close to the architecture that the authors describe.
+
+\paragraph{Monads and comonads.} Moggi~\cite{moggi1991} proposed monads as a means for a program's types to state what its code does, and Peyton Jones~\cite{peytonjones2001} shows how far the approach extends, to input and output, concurrency, exceptions and foreign calls. Uustalu and Vene~\cite{uustalu2008} argued that dependence on context is better modeled by the dual notion, the comonad, from which the work on coeffects developed. Two monads do not in general compose into a monad. Monad transformers~\cite{liang1995} stack them in an order that the programmer must choose and that changes the meaning of the program. In practice many programs place all effects in a single type, \code{IO}, which records that some impure action may occur and nothing more. That outcome has the defect of the \code{deterministic} flag: one bit represents the whole set.
+
+\paragraph{Effect systems and capabilities.} Effect systems treat the set as primary. Koka~\cite{leijen2014} gives every function a type that includes a row of its effects, and the rows of two functions merge. Capture checking in Scala~3~\cite{boruchgruszecki2023} treats an effect as an action that code can perform only while it holds a capability, an ordinary value passed as an argument, and records in the type of every closure which capabilities the closure captured. That work addresses effects and resources more than coeffects. In principle the same mechanism could cover some coeffects: if reading the locale or the clock required a capability, the capabilities captured by a closure would include a list of what it can read. I have not examined whether the current implementation supports this use.
+
+\paragraph{Incremental computation and build systems.} Section~\ref{sec:memo} relates stored results to adaptive functional programming~\cite{acar2002} and to build systems that verify input hashes before reusing a result~\cite{mokhov2018}. The recorded context of Section~\ref{sec:proposal} applies the same technique to inputs that those systems would call the toolchain.
+
+\paragraph{Collation versioning.} PostgreSQL's recording of collation versions~\cite{pgaltercollation} is, to my knowledge, the closest deployed precedent for recorded context. It covers one kind of input, on one system, and warns without declining to use the affected index.
+
+\section{Limitations and Conclusion}
+\label{sec:limits}
+
+The argument has four limitations that a reader should weigh.
+\begin{enumerate}[leftmargin=*]
+  \item The proposal is not implemented, and this paper does not measure the cost of declined results. If environments in a typical deployment differ often, readers would decline often, and the performance cost could be large enough that operators disable the check.
+  \item Of the four cases in Section~\ref{sec:failures}, two were reproduced, and one of those (Section~\ref{sec:float}) on a single platform only. The other two follow from documented behavior and were not executed against a shared table.
+  \item The analysis is sound only if function declarations are accurate, and recorded identifiers are trusted in the same way. A consumer can compare identifiers but cannot verify that its environment behaves as an identifier claims.
+  \item The list of hidden inputs is incomplete, and is expected to remain so. The proposal is designed to be safe under that condition, through rule~4, but a function that is declared to read less than it does defeats the design.
+\end{enumerate}
+
+Lisp implementers had a name for this problem by 1970, and type theorists have since developed means of stating its solution. PostgreSQL reached a practical version of the solution independently, after indexes were corrupted by a library upgrade. What is new is the setting: a file format in which the engines that evaluate an expression may first encounter it years after another engine stored it. The remedy in that setting is the one that has applied elsewhere, which is to enumerate the inputs that the code does not show and to state what each should be wherever the code is intended to run. For the script of Section~\ref{sec:sort}, that statement was \code{LC\_ALL=C}. For Iceberg, it is a small number of metadata fields and a rule that an undeclared function is assumed to read everything and do anything.
+
+% Local variant of the ACM style that lists references in order of first citation.
+\bibliographystyle{ACM-Reference-Format-citeorder}
+\bibliography{stored-expressions-paper}
+
+\end{document}

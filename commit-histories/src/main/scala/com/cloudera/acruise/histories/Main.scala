@@ -12,7 +12,14 @@ object Main {
     * reading, then the E3 audit of the same histories. `sbt "commitHistories/run E2 10"` runs one slice with ten
     * examples each.
     */
-  def main(args: Array[String]): Unit = {
+  def main(args: Array[String]): Unit =
+    args.headOption match {
+      case Some("CHAOS")      => Chaos.chaos(args.tail)
+      case Some("CONTENTION") => Chaos.contention(args.tail)
+      case _                  => slicesMain(args)
+    }
+
+  private def slicesMain(args: Array[String]): Unit = {
     val name = args.headOption
     val examples = args.lift(1).map(_.toInt).getOrElse(3)
     slices.filter(s => name.forall(_ == s._1)).foreach { case (slice, scenarios, ruleSets) =>

@@ -59,20 +59,20 @@ Reliance is given for reading, writing and maintenance: **req** (a component tha
 
 ### Added in version 4
 
-| Feature | Read | Write | Maintain | Depends on | Scope | Kind |
+| Feature | Read | Write | Maintain | Depends on | Scope | Derivation |
 |---|---|---|---|---|---|---|
 | `features-v1` | req | req | req | | Snapshot, computed per manifest | Derived |
 | `adaptive-metadata-tree-v1` | req | req | req | | Snapshot | Authoritative |
 | `colocated-deletion-vectors-v1` | req | req | req | `deletion-vectors-v1`, `adaptive-metadata-tree-v1` | Data file, per snapshot | Authoritative |
 | `column-files-v1` | req if projected | req | req | `adaptive-metadata-tree-v1` | Data file or leaf manifest | Authoritative |
-| `relative-paths-v1` | req | req | req | | Table | Rule |
-| `external-location-v1` | req | req | req | `relative-paths-v1` | Table | Rule |
+| `relative-paths-v1` | req | req | req | | None; governs the table | Rule |
+| `external-location-v1` | req | req | req | `relative-paths-v1` | None; governs the table | Rule |
 | `constraints-v1` | ign | req | ign | | Table, and snapshot for statuses | Authoritative; statuses assert over every row |
-| `expression-defaults-v1` | ign | req | ign | `default-values-v1` | Field | Rule |
-| `file-type-v1` | req if projected | req if written | ign | | Field | Rule |
-| `monotonic-snapshot-timestamps-v1` | ign | req | ign | | Snapshot log | Rule |
+| `expression-defaults-v1` | ign | req | ign | `default-values-v1` | None; governs a field | Rule |
+| `file-type-v1` | req if projected | req if written | ign | | None; governs a field | Rule |
+| `monotonic-snapshot-timestamps-v1` | ign | req | ign | | None; governs the snapshot log | Rule |
 
-Scope and kind are the envelope fields of [scope and kind](feature-versioning.md#scope-and-kind). Every version 4 feature has a read and write range of 4 onward. `features-v1` is the one that cannot itself be declined, since it is the list a component reads to learn what it may decline; it is the last integer increment, wearing a feature's identifier.
+Scope and derivation are the envelope fields of [scope and derivation](feature-versioning.md#scope-and-derivation); a feature that adds only rules has no scope, and the table names what its rules govern. Every version 4 feature has a read and write range of 4 onward. `features-v1` is the one that cannot itself be declined, since it is the list a component reads to learn what it may decline; it is the last integer increment, wearing a feature's identifier.
 
 ## What the descriptors do not express
 

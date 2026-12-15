@@ -1,6 +1,6 @@
 # iceberg-indexing-ecosystem
 
-This repository holds proposals for Apache Iceberg, a Java prototype of the first of them, and a set of notes on the contracts between Iceberg, its file formats, its storage and its writers that the proposals kept running into. A simulation study that prompted the work is kept apart, under [Experiments](#experiments), and nothing in the proposals depends on it.
+This repository holds proposals for Apache Iceberg, a Java prototype of the first of them, and a set of notes on the contracts between Iceberg, its file formats, its storage and its writers that the proposals kept running into. A simulation study that prompted the work is kept apart, in the [`simulator`](simulator/README.md) module, and nothing in the proposals depends on it.
 
 The proposal asks how a table format could host an open ecosystem of per-file indexes in Puffin files: index types that anyone can define and ship under a namespace they own, that engines discover at run time, that record the configuration they were built under, that survive compaction where their structure allows it, and that can never cause a wrong answer when an engine does not understand them.
 
@@ -25,6 +25,7 @@ The repository holds two lines of argument and the code behind one of them. The 
 | [`decoupled-index-metadata.md`](docs/proposals/decoupled-index-metadata.md) | A metadata mechanism, a list of discovery roots plus obligations on maintenance, that would serve both index designs. | The remedy for `index-reachability.md`, and one of the version 4 asks in the contracts note. |
 | [`prior-art.md`](docs/proposals/prior-art.md) | What Delta, Hudi, Paimon, Lance, DuckLake and Hive already do for each benefit the proposal offers, and which indexes other systems have withdrawn. | Paired with the contracts survey of the same name, which covers problems instead of benefits. |
 | [`expression-analysis.md`](docs/proposals/expression-analysis.md) | A proposal to the Iceberg community, begun for the UDF sync, that the expressions specification define how to compute what an expression reads and what it can do over the whole tree, that every consumer refuse what it cannot analyze, and that features admit expressions by tests of the analysis instead of allowlists. | Generalizes the contracts note's classification of expressions; bears on Section 7.8 input expressions and on V8. |
+| [`expression-analysis-short.md`](docs/proposals/expression-analysis-short.md) | The expression analysis condensed for circulation: the four asks, the motivating examples and why they matter, the vocabulary, recorded context, refusal and the three phases. | Cut from `expression-analysis.md`, which remains the reference. |
 
 ### Contracts between Iceberg, its formats, its storage and its writers (`docs/contracts/`)
 
@@ -45,14 +46,14 @@ The repository holds two lines of argument and the code behind one of them. The 
 
 ### Code
 
-The prototype is described in [Contents](#contents) below. The simulator is not part of the proposals and is described under [Experiments](#experiments).
+The prototype is described in [Contents](#contents) below. The simulator is not part of the proposals and is described in [its own README](simulator/README.md).
 
 | Module | Why it is here | Relation to the rest |
 |---|---|---|
 | `puffin-spi` | The Java prototype of the interfaces the proposal offers to Iceberg, packaged so that moving it upstream is a rename. | Implements the full proposal's identifiers, descriptors, data-file binding and build configurations; its Section 9.5 says what is not yet prototyped. The blob types below build on it. |
 | `blob-types` | Two reference blob types: the n-gram Bloom filter that is the proposal's worked example, and a mergeable half-precision presence filter. | Exercise `puffin-spi` from Java and from Scala. |
-| `simulator` | Measures when building indexes late beats building them with the data, under drifting workloads. | Not part of the proposals; see [Experiments](#experiments). |
-| `commit-histories` | Enumerates every interleaving of a few concurrent commits and classifies each retry twice: by what the specification's retry conditions say (with the sentence cited, and "silent" where no rule governs), and by whether committing would leave the rows of some serial order. Run with `sbt commitHistories/run`. | Covers E1 to E4 of the [register](docs/contracts/problems.md): the retry conditions under the current text and under prose fixes [1](docs/contracts/prose-fixes.md#1-retry-conditions-for-deletion-vectors-and-column-files) and [2](docs/contracts/prose-fixes.md#2-what-a-retry-validates-against), what an auditor can detect afterward with and without the read base of [version 4 ask 2](docs/contracts/v4-asks.md#2-the-read-base-of-each-snapshot), and commits of unknown outcome. Also measures which retry policies are safe for a writer that translates its deletes through a [compaction map](docs/contracts/compaction-maps.md), and, for structures derived from a table, which rules for trusting them across later snapshots are safe and how often each lets them be used: a snapshot-pinned index (V14) against one bound to data files, and a materialized view's refresh state. |
+| [`simulator`](simulator/README.md) | Measures when building indexes late beats building them with the data, under drifting workloads. | Not part of the proposals; its README describes the model, the findings so far and how to run it. |
+| [`commit-histories`](commit-histories/README.md) | Enumerates every interleaving of a few concurrent commits and classifies each retry twice: by what the specification's retry conditions say, and by whether committing would leave the rows of some serial order. | Supports the notes on contracts, which report its results: entries E1 to E4 and V14 of the [register](docs/contracts/problems.md), the [prose fixes](docs/contracts/prose-fixes.md), [compaction maps](docs/contracts/compaction-maps.md) and [materialized views](docs/contracts/materialized-views.md). It also has seeded runs of a cast of simulated roles, and a model of streaming ingest contending with compaction. Its README describes the method and how to run it. |
 
 ### Tooling
 
@@ -110,7 +111,7 @@ The Markdown file in this repository is the canonical text of the proposal. A [G
 
 ## Contents
 
-The code falls into four packages in three sbt modules. Everything proposed for inclusion in Iceberg is written in Java under `com.cloudera.iceberg.proposed`, following Iceberg's conventions, while this project's own code, the two reference blob types and the simulator, lives under `com.cloudera.acruise.progidx`. The first two modules are published as libraries under the organization `com.cloudera.acruise` so that implementations elsewhere can build against them; the simulator is not.
+The code falls into five packages in four sbt modules. Everything proposed for inclusion in Iceberg is written in Java under `com.cloudera.iceberg.proposed`, following Iceberg's conventions, while this project's own code lives under `com.cloudera.acruise`: the two reference blob types and the simulator under `com.cloudera.acruise.progidx`, and the commit-history harness under `com.cloudera.acruise.histories`. The first two modules are published as libraries under the organization `com.cloudera.acruise` so that implementations elsewhere can build against them; the simulator and the commit-history harness are not.
 
 | Module | Package | Language | Published as |
 |---|---|---|---|
@@ -118,6 +119,7 @@ The code falls into four packages in three sbt modules. Everything proposed for 
 | `blob-types` | `com.cloudera.acruise.progidx.ngram` | Java | `iceberg-indexing-blob-types` |
 | `blob-types` | `com.cloudera.acruise.progidx.f16presence` | Scala 2.13 | `iceberg-indexing-blob-types` |
 | `simulator` | `com.cloudera.acruise.progidx.sim` | Scala | not published |
+| `commit-histories` | `com.cloudera.acruise.histories` | Scala | not published |
 
 ### `com.cloudera.iceberg.proposed.puffin`
 
@@ -141,7 +143,11 @@ It answers equality, prefix and substring predicates either about the stored val
 
 ### `com.cloudera.acruise.progidx.sim`
 
-This package holds the simulator, described under [Experiments](#experiments).
+This package holds the simulator, described in [`simulator/README.md`](simulator/README.md).
+
+### `com.cloudera.acruise.histories`
+
+This package holds the commit-history harness, described in [`commit-histories/README.md`](commit-histories/README.md).
 
 ## Building and running
 
@@ -155,90 +161,3 @@ sbt publishLocal                              # publish puffin-spi and blob-type
 ## Status
 
 This is research code. Apart from the Puffin round-trip tests, the code has not been run against a real Iceberg table.
-
-## Experiments
-
-This section is not part of the proposals. The study asks when and on which files and columns such indexes are worth building, and in particular whether building them late, in the background once a process has watched the workload, beats building them with the data. We call the late strategy *progressive indexing*, and a simulator measures the trade-off.
-
-### The simulator
-
-The simulator models one table over three days: continuous ingest, size-tiered compaction with a final settle step per hourly partition, retention, and a query workload with optional scheduled shifts. Everything is a pure function of a seed, so every scheduler sees the same data and the same queries.
-
-**Columns.** Besides Gaussian measurements, uniform integers and values that trend with write time, the table has active-set columns: identifiers drawn from a population that turns over with time but cannot be derived from it, such as sessions, tenants, open orders and customers. Min/max statistics are useless on them, yet a file covering a short span holds only the keys active during it.
-
-Each active-set column has a starting population, an arrival rate, lognormal lifetimes and optionally skewed activity, and lookups ask for keys that really were written during the queried span.
-
-**Index kinds.** The simulator models three kinds of index and does not yet model a locating kind.
-
-* A Bloom filter (`bloom`) serves equality and `IN` predicates and is sized for its own file's distinct count, so compaction must rebuild it.
-* A theta-sized Bloom filter (`sbloom`) is sized for the distinct count of the settled file it will eventually be merged into, as theta sketches of recently settled files forecast it, so that it merges exactly by OR until the merged false-positive rate would exceed its limit. The target size is a parameter of the filter's build configuration rather than something read from the file, which keeps the filter a function of its file and its configuration, as the proposal's derivation rule (Section 6.2) requires.
-* The f16 presence filter serves equality and range predicates and is mergeable.
-
-**Costs.** Costs are in units of transferring one row unit (a thousand rows) of one column, and every ranged read against the object store costs `requestCost` such units on top of its bytes.
-
-* A file that survives planning costs a footer request, then a chunk of the predicate column per row group, then chunks of the other projected columns only for row groups that hold a match (late materialization, as in Trino and Impala; it can be turned off).
-* An index probe costs its bytes and a share of one request, since one ranged read of a Puffin file serves every blob a query needs from it.
-* Indexes built in the background become visible when a batch of them is committed to a Puffin file; indexes built with ingest or compaction are committed with the data.
-
-**Schedulers.** Schedulers differ along two dimensions that the simulator keeps separate: how they value an index, and when they may build one.
-
-| Scheduler | Valuation | When it builds |
-|---|---|---|
-| `none` | – | never |
-| `eager-at-write` | the currently most queried columns | with every ingest and compaction commit |
-| `generation>=1`, `finalized-only` | the currently most queried columns | in the background, once files reach a generation or settle |
-| `survival-weighted` | expected savings over the file's predicted life, net of build and commit cost | in the background |
-| `survival+compaction` | the same | in the background and with compaction commits, outside any budget |
-| `valued@…/priced` | the same | on the paths named (`write`, `cmp`, `bg`), all drawing on one budget |
-| `hybrid` | f16 on every queried column, then survival-weighted | f16 with ingest, the rest in the background |
-
-The valuation learns demand per column and partition age, plus a per-column rate of whole-table queries (those with no partition predicate, which a scan report would show), so that rare but table-wide queries register on partitions of every age. It credits a mergeable index on a short-lived file with the value it carries into the compaction output.
-
-In the priced variants, builds made with a commit draw on the same budget as background builds and happen only if their value per unit cost beats a *shadow price*: the smoothed value per cost of the marginal background build, the first one the budget could not fund. That puts the different timings on equal terms.
-
-**Compaction policies.** Besides plain size tiering, a read-aware policy merges a group of small files only when the requests its merged file would save the queries expected to reach the partition before it settles exceed the cost of the rewrite, including the requests that compaction itself makes.
-
-**Scenarios.**
-
-* *steady* rotates column popularity daily.
-* *drift* applies three scheduled shifts: `order_id` becomes a hot equality column, `status` switches from equality to range predicates, and a six-hour burst of lookups on `trace_id` targets data one to two days old.
-* *sessions* sends a fifth of queries to `session_id` lookups and a quarter to `tenant_id` lookups.
-* *cdc* merges change data every five minutes, each merge looking up the 50 `order_key`s being updated across the whole table as one `IN` predicate.
-* *erasure* processes right-to-erasure requests four times a day, each batch looking for every row of five `customer_id`s across the whole table.
-* *streaming* writes the same rows as ten times as many micro-batches, and *streaming-archive* does the same with readers that mostly look at older data.
-
-### Findings so far
-
-These come from five-seed sweeps under the cost model above, with a background budget of 4000 per tick. Spreads across seeds are at most half a point of query cost, so the comparisons below are not artifacts of one seed; the absolute numbers matter less than the orderings, since the model is deliberately coarse.
-
-- **Realistic read costs shrink the stakes.** The best schedulers bring query cost to 84–88% of what min/max pruning alone achieves. Once a non-matching file costs only its footer and one column chunk, the files that do match, which an index cannot skip, dominate the bill. Indexes that rarely exclude anything now cost more than they save, because every probe costs part of a request.
-- **Sizing for the settled file is what makes deferred indexing competitive.** With per-file Bloom filters, background scheduling loses to indexing everything at write time. With theta-sized filters, which merge forward instead of being rebuilt at every compaction, it beats write-time indexing in every scenario (for example 86.4% against 91.1% of baseline cost on CDC merges, 88.5% against 90.1% under drift), and write-time indexing itself sheds over 90% of its compaction rebuild work.
-- **Demand has to be weighted by cost, not by query count.** CDC merges and erasure batches are rare but each reads the whole table. Write-time indexing, which follows the most queried columns, never indexes their keys; the survival valuation does once whole-table queries are learned as demand on every partition age, and then prunes 95–97% of their prunable rows.
-- **Batch lookups compound false positives.** A 50-key `IN` predicate defeats 1% Bloom filters (about 40% of prunable rows get through as false positives); 0.1% filters bring that to about 4%.
-- **Building with the data only pays where background builds cannot reach.** Unbudgeted compaction-time building looks best, but only because it spends one and a half to two times the budget. Sharing the budget first-come, first-served is worse than background-only scheduling in every scenario, since compaction spends it on files that die young. Whether pricing the budget fixes this is the question of the current sweep.
-- **Workload drift is the strongest argument for deciding late.** When an incident sends lookups to day-old data on a column nobody had queried, write-time indexing fails to prune a single row (the decision was taken when the column was dormant), while background scheduling prunes about a quarter of the prunable rows and unbudgeted compaction-time building about half.
-- **Read-aware compaction is roughly a wash.** Merging tiny files pays back after a handful of queries, so on tables read while they are written it merges almost as much as plain tiering. With readers mostly on older data it cuts rows rewritten by a quarter but adds requests to the few queries that still read recent data.
-
-### Running the simulator
-
-```
-sbt simulator/run                             # every scenario, one seed, full report
-sbt "simulator/run --scenarios=cdc,erasure"   # only some scenarios
-sbt "simulator/run --kinds=sbloom+f16"        # only some sets of index kinds (labels without spaces)
-sbt "simulator/run --schedulers=survival-weighted,eager-at-write"
-sbt "simulator/run --seeds=5"                 # every configuration over five seeds: means and standard deviations
-sbt "simulator/run 1000 4000"                 # several background budgets
-```
-
-Lists of kind sets are separated by commas, not semicolons, which sbt treats as command separators. A full single-seed run takes about three quarters of an hour, and a five-seed sweep of all scenarios a little longer, since seeds run in parallel.
-
-For each configuration the single-seed report gives, per scheduler:
-
-* query cost relative to min/max pruning alone, and requests per query
-* build work by path (background, ingest, compaction), and work on indexes retired before they paid for themselves
-* Puffin rewrite work, write amplification and data commits per tick
-* net benefit.
-
-It classifies the rows that min/max could not prune, although they did not match the predicate, as *pruned* by an index, let through as a *false positive*, a *mismatch* (indexes on the column, none able to evaluate the predicate's shape) or *missing* (no index on the column). For each scheduled shift it reports the pruned share in its first six hours and over the whole shift.
-
-The simulator's cost model is deliberately coarse (one tick stands for roughly a minute and rows are counted in thousands), because its purpose is to compare strategies under the same workload rather than to predict absolute costs.

@@ -76,7 +76,7 @@ The envelope fields follow from the sidecar template:
 | `reliance` | Reading and writing ignorable; maintenance as above |
 | `refusal-scope` | The commit that would have used the map |
 | `scope` | One commit: the data files it removed and those it added |
-| `kind` | Authoritative, since only the rewrite knows where each row went, yet ignorable, because its loss is detectable ([scope and kind](feature-versioning.md#scope-and-kind)) |
+| `derivation` | Authoritative, since only the rewrite knows where each row went, yet ignorable, because its loss is detectable ([scope and derivation](feature-versioning.md#scope-and-derivation)) |
 | `depends-on` | Position delete files or deletion vectors |
 | `spec-versions` | Table format version 2 and later |
 | `config` | `none`: positions are facts of files, and nothing outside the bytes changes their meaning |
