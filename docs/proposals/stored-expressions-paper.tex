@@ -14,6 +14,14 @@
 \newcommand{\code}[1]{\texttt{#1}}
 \newcommand{\reads}{\mathcal{R}}
 \newcommand{\does}{\mathcal{E}}
+\newcommand{\handles}{\mathcal{H}}
+\newcommand{\ip}[1]{\mbox{\textit{?#1}}}
+\newcommand{\eff}[1]{\mathsf{#1}}
+\newcommand{\with}{\mathbin{\mathsf{with}}}
+\newcommand{\at}{\mathrel{@}}
+\newcommand{\bang}{\mathrel{!}}
+\newcommand{\evalsto}{\Downarrow}
+\newcommand{\rulename}[1]{\textsc{#1}}
 \newcolumntype{Y}{>{\raggedright\arraybackslash}X}
 \emergencystretch=3em
 
@@ -27,7 +35,7 @@
 \email{alex@cluonflux.com}
 
 \begin{abstract}
-Shared table formats such as Apache Iceberg permit independently developed software, of which query engines from several vendors are the most visible example, to read, write and rewrite one table over a period of years without major risk of data loss or corruption, a remarkable result given that no single party tests the combination. The draft of version 4 of the Iceberg specification adds expressions to table metadata, as default values, \code{CHECK} constraints and per-file statistics. The examples given for these features are often simple expressions: a reference to a field, or a comparison of a field with a constant, but the expressions that users write for their own tables need not be so simple. A user writes an expression once and expects it to have one meaning, yet every evaluation can depend on inputs that its text does not mention, e.g., the current time, sources of entropy, the locale, the release of the time zone database, session configuration and each program's implementation of a function---and two evaluations can disagree without any difference of vendor or release and without the passage of time, as when the driver and the executors of one Spark query run in different environments. The analysis in this paper is structurally similar to that of the \emph{environment problem}, which Moses described for Lisp in 1970, and is aimed at a much broader arena. Understanding what a program will do remains important, but the distinction between what an author intended and what a program means turns out to have much deeper implications. The problem arises both when the result of evaluating an expression is stored and when the expression itself is stored. The former is the more familiar hazard, since a file statistic is a record of one evaluation in one context, and a reader cannot reuse it without reproducing that context. The latter incurs the same kind of risk one step earlier: metadata keeps the text of the expression, and few of the systems examined here allow its author even to declare the context intended for its evaluation, let alone detect and preserve that context automatically. Four worked cases, two of them reproduced in released versions of Apache Spark, show a reader omitting qualifying rows without an error. Existing classifications such as \emph{deterministic} and \emph{immutable} are motivated by analysis of this kind and in many cases fall short of it, because a label that one engine assigns for its own planning does not say which inputs another evaluation would have to match. The paper proposes that each function declare what it reads and what it may do, with an undeclared function assumed to read everything and do anything, and that table metadata record the context intended for each expression and the context that produced each stored result. A reader whose environment differs declines to use the result, which costs time and preserves correctness. Because expressions are trees of named functions without loops or recursion, the analysis is a single pass, as sound as the declarations are accurate.
+Shared table formats such as Apache Iceberg permit independently developed software, of which query engines from several vendors are the most visible example, to read, write and rewrite one table over a period of years without major risk of data loss or corruption, a remarkable result given that no single party tests the combination. The draft of version 4 of the Iceberg specification adds expressions to table metadata, as default values, \code{CHECK} constraints and per-file statistics. The examples given for these features are often simple expressions: a reference to a field, or a comparison of a field with a constant, but the expressions that users write for their own tables need not be so simple. A user writes an expression once and expects it to have one meaning, yet every evaluation can depend on inputs that its text does not mention, e.g., the current time, sources of entropy, the locale, the release of the time zone database, session configuration and each program's implementation of a function---and two evaluations can disagree without any difference of vendor or release and without the passage of time, as when the driver and the executors of one Spark query run in different environments. The analysis in this paper is structurally similar to that of the \emph{environment problem}, which Moses described for Lisp in 1970, and is aimed at a much broader arena. Understanding what a program will do remains important, but the distinction between what an author intended and what a program means turns out to have much deeper implications. The problem arises both when the result of evaluating an expression is stored and when the expression itself is stored. The former is the more familiar hazard, since a file statistic is a record of one evaluation in one context, and a reader cannot reuse it without reproducing that context. The latter incurs the same kind of risk one step earlier: metadata keeps the text of the expression, and few of the systems examined here allow its author even to declare the context intended for its evaluation, let alone detect and preserve that context automatically. Four worked cases, two of them reproduced in released versions of Apache Spark, show a reader omitting qualifying rows without an error. Existing classifications such as \emph{deterministic} and \emph{immutable} are motivated by analysis of this kind and in many cases fall short of it, because a label that one engine assigns for its own planning does not say which inputs another evaluation would have to match. The paper proposes that each function declare what it reads and what it may do, with an undeclared function assumed to read everything and do anything, and that table metadata record the context intended for each expression and the context that produced each stored result. The declarations compose from the leaves of an expression towards its root. A separate section restates the cases and the rules in a notation taken from the literature on implicit parameters, coeffects and effects. A reader whose environment differs declines to use the result, which costs time and preserves correctness. Because expressions are trees of named functions without loops or recursion, the analysis is a single pass, as sound as the declarations are accurate.
 \end{abstract}
 
 \keywords{table formats, data lakes, Apache Iceberg, stored expressions, coeffects, effects, reproducibility, collation, time zones}
@@ -42,6 +50,8 @@ As of late 2026, the draft of version 4 of the Iceberg specification stores expr
 
 The examples given for these features in proposals and documentation are for the most part simple expressions: a reference to a field, or one function applied to a field. Many of them are functions of the columns that they name and of nothing else, and an engine that is the only evaluator of its own expressions seldom gives its users reason to doubt that the same holds in general. The expressions that users store in production tables are less uniform, and which inputs an expression has depends on the functions that it calls. A comparison such as \code{quantity > 0} has none beyond its column. An expression that calls \code{current\_date} plainly reads the clock and the session time zone, and one that calls \code{uuid()} plainly draws on a source of entropy, although nothing in table metadata declares that either does. Other dependencies are surprising: in some engines the value of \code{lower(city)} depends on the locale of the evaluating process, and the value of \code{cast(event\_ts AS date)} depends on the session time zone and on the release of the time zone database bundled with the runtime. Each engine's implementation of a function is a further input, of every expression that calls the function. The surprising dependencies are easily overlooked: Section~\ref{sec:sort} gives familiar instances from outside databases, and Section~\ref{sec:lower} describes a release of a widely used engine in which a source comment states that case mapping is independent of the locale while the function depends on it. When a writer stores a result computed under one set of these inputs and a reader compares it with a value computed under another, the reader can conclude that a file does not contain matching rows when it does. Neither engine reports an error, and the query returns an incomplete result. For a database this is the most serious class of defect, since correctness ranks ahead of performance and availability, and an incorrect result, unlike a crash, is not visible to the user who receives it.
 
+Hidden inputs of this kind are present in nearly all software, including software that does not resemble a database, and most of it is not harmed by them. An application's business logic and a database's stored procedures read the same locale and the same clock, and they are protected by circumstance: one party owns both the code and its results, and runs the code in an environment that it controls. Table formats with stored expressions give up that protection because they are at once declarative, keeping logic as data for whichever engine later reads it, and diverse, admitting independent implementations as equals. Section~\ref{sec:quadrant} argues that few systems combine the two, and that the combination is the source of the exposure.
+
 The thesis of this paper is that these hidden inputs have the structure of a problem that programming language research identified in 1970 and has studied since, the \emph{environment problem}\footnote{The name is from the subtitle of Moses's memo, ``Why the FUNARG Problem Should be Called the Environment Problem.'' Section~\ref{sec:background} gives the history.}: the question of which environment gives meaning to the free names in a piece of code that is evaluated away from the place where it was written~\cite{moses1970}. The arena here is much broader than a single running program. Knowing what an expression will do when it is evaluated remains necessary, and the distinction between what its author intended and what it means in a particular evaluation proves to have the deeper consequences (Section~\ref{sec:context}). The work on implicit parameters~\cite{lewis2000}, coeffects~\cite{petricek2014} and staged computation~\cite{taha1997,davies2001} supplies vocabulary for it. The vocabulary that databases use at present (\emph{deterministic}, \emph{immutable}, \emph{volatile}) was designed for an engine that expects to be the only evaluator of an expression, in an environment that it controls, and it does not carry enough information for an evaluation made anywhere else.
 
 The paper makes the following contributions.
@@ -51,6 +61,7 @@ The paper makes the following contributions.
   \item It argues that a stored result is a record of one evaluation and that reuse of such a result is memoization, the validity of which depends on inputs that current metadata does not list (Section~\ref{sec:memo}).
   \item It compares the database and programming language vocabularies for these concerns and identifies the concern that both treat least thoroughly (Section~\ref{sec:vocab}).
   \item It proposes declared inputs and recorded context for stored expressions, and shows why the analysis is tractable for expressions although it is undecidable for programs in general (Section~\ref{sec:proposal}).
+  \item It restates each case and the proposal in a notation assembled from the literature on implicit parameters, coeffects and effects, with rules by which declarations compose over an expression tree: requirements and effects accumulate from the leaves, an enclosing function discharges an effect, and the requirements of sibling subexpressions combine where one context can satisfy both (Section~\ref{sec:formal}).
 \end{enumerate}
 
 This is a position paper. The specification-level detail of the proposal, including a candidate vocabulary and admission rules for each Iceberg feature, is in a separate proposal to the Iceberg community~\cite{cruise2026}. No implementation of the proposal is evaluated here, and Section~\ref{sec:limits} states the conditions under which its conclusions would not hold.
@@ -146,13 +157,37 @@ The evaluator of a stored expression can differ from its writer in at least four
 
 Only~\ref{d:vendor} requires a second engine. Difference~\ref{d:host} is also the least stable: the default locale of a Java virtual machine comes from the operating system unless something overrides it, and any library loaded into the process may call \code{Locale.setDefault} at any time, after which every evaluation in that process observes the new value.
 
+\subsection{Declarative and Diverse}
+\label{sec:quadrant}
+
+The hazards themselves are not peculiar to table formats, or to software that resembles a database. Nearly every program reads a locale and a clock without declaring that it does, and nearly every program calls functions whose definitions change from one release to the next. Most systems are not harmed by this, and the reason is seldom that they took precautions. Two properties of a system determine its exposure: whether its logic is \emph{declarative}, in the sense that the logic is stored as data for whichever party later evaluates it, and whether the system is \emph{diverse}, in the sense that independent implementations evaluate that logic as equals. Table~\ref{tab:quadrant} gives the four combinations.
+
+\begin{table}[t]
+  \caption{Exposure to the hazards of this paper, by where a system keeps its logic and by how many implementations evaluate it.}
+  \label{tab:quadrant}
+  \small
+  \begin{tabularx}{\columnwidth}{@{}>{\raggedright\arraybackslash}p{0.2\columnwidth}YY@{}}
+    \toprule
+    & One implementation & Several independent implementations \\
+    \midrule
+    Logic in code, run by its owner & Application logic; stored procedures. The hidden inputs are present, and one party controls the environment and its upgrades & Services that exchange data under a format or a protocol. Each party runs its own code, and what is shared is data whose meaning is specified \\
+    \addlinespace
+    Logic stored as data, evaluated by its reader & A classical database: constraints, indexes and views within one engine (Section~\ref{sec:classical}) & Shared table formats with stored expressions; plan exchange formats (Section~\ref{sec:related}) \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Three of the four combinations confine the hazard. Where logic is code that its owner runs, as in a stored procedure or the business logic of an application, the party that wrote the logic also controls the environment and the timing of its upgrades, and owns whatever results were derived before an upgrade; a change of locale or of a library is then a migration that one party plans, and the hidden inputs stay hidden without consequence. Where several parties exchange data and each runs its own code, the code does not travel, and agreement is required only on the meaning of the data, which a specification can define exactly, as Iceberg defined its bucket transform. Where logic is stored as data and one implementation evaluates it, the defenses of Section~\ref{sec:classical} apply, and the failures recorded there occurred when the environment changed beneath that implementation.
+
+The fourth combination removes these protections together. The logic travels to evaluators that are independent of its author and of one another, so that the author does not choose the environment of an evaluation and no party is in a position to plan an upgrade for all of the evaluators. Because results are stored as well, one evaluator's environment persists in data on which the others rely. Few systems have attempted the combination, and stored expressions place table formats in it. The best-known system that has occupied it for long indicates the cost: the web platform, in which independent browsers evaluate the same stylesheets and scripts, reached its present degree of agreement through very large specifications and a shared suite of conformance tests. A table format that admits engine-defined functions into stored expressions is in the same position without, as yet, either instrument.
+
 \section{Four Cases of Omitted Rows}
 \label{sec:failures}
 
 \subsection{A Revision of the Time Zone Database}
 \label{sec:tz}
 
-British Columbia moved to permanent UTC$-$7 on 9 March 2026, and release \code{2026b} of the IANA time zone database, published on 22 April 2026, was the first to record the change~\cite{tznews}. Suppose that a writer with the new release, working in the zone \code{America/Vancouver}, computes per-file statistics over \code{cast(event\_ts AS date)} and records that the events in a file all fall on 2~November. A reader with an earlier release requests the events of 1~November. Under the reader's rules, which return the zone to UTC$-$8 on that date, one of the events in the file occurred at 23:30 on the 1st; under the writer's rules, the same instant is 00:30 on the 2nd. The reader relies on the statistics, concludes that the file does not hold rows from the 1st, and omits it. Each engine computed correctly from the rules that it had. The time zone database is revised several times a year, so some pair of deployed releases differs in this way at most times. This case is an instance of~\ref{d:release}.
+British Columbia moved to permanent UTC$-$7 on 9 March 2026, and release \code{2026b} of the IANA time zone database, published on 22 April 2026, was the first to record the change~\cite{tznews}. Suppose that a writer with the new release, working in the zone \code{America/Vancouver}, computes per-file statistics over \code{cast(event\_ts AS date)} and records that the events in a file all fall on 2~November. A reader with an earlier release requests the events of 1~November. Under the reader's rules, which return the zone to UTC$-$8 on that date, one of the events in the file occurred at 23:30 on the 1st; under the writer's rules, the same instant is 00:30 on the 2nd. The reader relies on the statistics, concludes that the file does not hold rows from the 1st, and omits it. Each engine computed correctly from the rules that it had. Writing the zone into the expression, as SQL's \code{AT TIME ZONE} permits, fixes the zone and not the release of the time zone database, so an author who had taken that precaution would have the same failure. The time zone database is revised several times a year, so some pair of deployed releases differs in this way at most times. This case is an instance of~\ref{d:release}.
 
 \subsection{Locale-Dependent Case Mapping in Spark}
 \label{sec:lower}
@@ -166,9 +201,12 @@ The behavior is observable from end to end in every release that was tested, fro
   \item \emph{Within one query.} Given a driver whose locale is Turkish and executors whose locale is English, a query with the predicate \code{lower(city) = lower('Z\"URICH')} does not return the row from a table that contains \code{Z\"URICH}, because the driver folds the constant to \code{z\"ur\i{}ch} while the executors map the column to \code{z\"urich}.
 \end{itemize}
 
+The second consequence has the structure of the first. A constant that the driver computes in advance is a stored result, short-lived though it is, and the executors relied on it as a reader relies on a file statistic, without establishing that the driver had computed it as they would have.
+
 The defect was reported as SPARK-62544~\cite{spark62544}, and a correction that passes the root locale explicitly was proposed within a day~\cite{spark61075}. After the correction is released, a driver and its executors will agree whatever their locales. The correction cannot alter values of \code{lower(city)} that were stored under a Turkish locale before it, and those values will disagree with the results of the corrected function. This case is an instance of~\ref{d:host}, and after the correction it becomes an instance of~\ref{d:release} as well.
 
 \subsection{Integer Division in Trino and Spark}
+\label{sec:div}
 
 In Trino, the quotient of two integers is an integer, so \code{7 / 2} is \code{3}. In Spark, the same operator returns a floating-point number, and \code{7 / 2} is \code{3.5}. Suppose that a table keeps per-file statistics over \code{quantity / 2} and that Trino writes a file whose largest quantity is 7, recording a maximum of 3. A Spark query with the predicate \code{quantity / 2 > 3} compares its filter with that maximum and omits the file, although under Spark's arithmetic the row with quantity 7 qualifies. This case is an instance of~\ref{d:vendor}, and it is the kind that a specification can close alone, as Iceberg did for its bucket transform, by defining exactly what the operator computes.
 
@@ -177,7 +215,7 @@ In Trino, the quotient of two integers is an integer, so \code{7 / 2} is \code{3
 
 The fourth case involves neither time zones nor text nor a second engine. Spark evaluates \code{sin} by calling \code{java.lang.Math.sin}~\cite{sparkmath}, and the specification of that class states that, ``unlike some of the numeric methods of class \code{StrictMath}, all implementations of the equivalent functions of class \code{Math} are not defined to return the bit-for-bit same results''~\cite{javadocmath}. A Java runtime may therefore replace the portable implementation with a faster one for the processor at hand, and runtimes differ in whether they do.
 
-Spark 3.5.9 supports Java 8, 11 and 17. On one host (macOS on a 64-bit ARM processor), with the Temurin builds of OpenJDK 11.0.30 and 17.0.9, \code{spark-sql} returns \code{0.9974949866040544} for \code{sin(1.5)} under Java~11 and \code{0.9974949866040543} under Java~17. A file of 2{,}000 rows was written under Java~11 with a column \code{x} that holds the multiples of 0.1 from $-100$ to $99.9$ and a column \code{s} that holds \code{sin(x)}. Read under Java~17 by the same release of Spark with the same configuration, 160 of the 2{,}000 stored values differ from \code{sin(x)} as the reader computes it, and the query \code{WHERE s = sin(-1.5)} returns no rows although the file contains the row for $-1.5$. Under Java~11 the same query returns that row. The column \code{s} stands here for any stored result of the expression, such as a bound in a file statistic or an entry in an index.
+Spark 3.5.9 supports Java 8, 11 and 17. On one host (macOS on a 64-bit ARM processor), with the Temurin builds of OpenJDK 11.0.30 and 17.0.9, \code{spark-sql} returns \code{0.9974949866040544} for \code{sin(1.5)} under Java~11 and \code{0.9974949866040543} under Java~17. A file of 2{,}000 rows was written under Java~11 with a column \code{x} that holds the multiples of 0.1 from $-100$ to $99.9$ and a column \code{s} that holds \code{sin(x)}. Read under Java~17 by the same release of Spark with the same configuration, 160 of the 2{,}000 stored values differ from \code{sin(x)} as the reader computes it, and the query \code{WHERE s = sin(-1.5)} does not return a row although the file contains the row for $-1.5$. Under Java~11 the same query returns that row. The column \code{s} stands here for any stored result of the expression, such as a bound in a file statistic or an entry in an index.
 
 A practitioner may object that an exact comparison of floating-point values is a misuse of them, as is an expectation that a floating-point \code{sum} returns the same value twice, since its result depends on the order in which the rows are added~\cite{goldberg1991}. The objection is sound for a query written by hand, and it does not dispose of the case, for two reasons. First, the comparison need not be written by a user. A planner that prunes files by a stored bound, or probes a Bloom filter, compares exactly on the user's behalf, and does so for range predicates as well as for equalities. Second, the knowledge behind the objection is acquired by experience. Nothing in the definition of \code{=} or of \code{sum}, as a user or a planner encounters it, states the conditions under which a floating-point result can be reproduced. The case therefore illustrates the paper's subject directly: an input that experienced practitioners know of and that the declaration of the function does not record.
 
@@ -190,7 +228,7 @@ This case is an instance of~\ref{d:release} in which the engine's release does n
 
 The cases of Sections~\ref{sec:tz} and~\ref{sec:lower} have a common structure. A comparison has two sides that were computed in different contexts: the writer applied the expression to the values in the table under the writer's bindings and stored the result, and the reader computed the other side from a constant in a predicate under its own. The reader then compared the two as though one context had produced both.
 
-Reusing a result in place of recomputing it is memoization. For a pure function, memoization is only an optimization, since no observer can distinguish a computed result from a retrieved one. Once a function reads anything from its surroundings, the decision to reuse a result changes the meaning of the program. A default value of \code{uuid()} that an engine evaluates once per statement and reuses gives every inserted row the same identifier, which is usually a defect; the SQL-92 rule about the clock is the same reuse made mandatory.
+Reusing a result in place of recomputing it is memoization. For a pure function, memoization is only an optimization, since no observer can distinguish a computed result from a retrieved one. Once a function reads anything from its surroundings, the decision to reuse a result changes the meaning of the program. A default value of \code{uuid()} that an engine evaluates once per statement and reuses gives every inserted row the same identifier, which is usually a defect; the SQL-92 rule about the clock is the same reuse made mandatory. The two functions differ in the extent over which one reading is shared: SQL-92 fixes one reading of the clock for a statement, and a generator of identifiers is ordinarily expected to draw afresh at each call.
 
 \subsection{Reuse and Intent}
 
@@ -206,7 +244,7 @@ SELECT l.*, b.batch_id
   FROM late_arrivals l CROSS JOIN b;
 \end{verbatim}
 
-Whether the statement has the intended meaning depends on whether the engine treats the \code{WITH} clause as a binding or as a macro. PostgreSQL treats it as a binding: such queries ``are normally evaluated only once per execution of the parent query, even if they are referred to more than once''~\cite{pgwith}. Trino treats it as a macro and documents that the clause ``will be inlined anywhere the named relation is used''~\cite{trinowith}, so the two branches receive different identifiers. Spark behaved as Trino does until version 3.2, when the behavior was reported as a correctness defect and changed~\cite{spark36447}. A default stored in table metadata is in a weaker position than the query, because a stored default does not have syntax in which its author could state whether one value was intended for each row or for each write, and every engine that writes to the table must make the same choice.
+Whether the statement has the intended meaning depends on whether the engine treats the \code{WITH} clause as a binding or as a macro. PostgreSQL treats it as a binding: such queries ``are normally evaluated only once per execution of the parent query, even if they are referred to more than once''~\cite{pgwith}. Trino treats it as a macro and documents that the clause ``will be inlined anywhere the named relation is used''~\cite{trinowith}, so the two branches receive different identifiers. Spark behaved as Trino does until version 3.2, when the behavior was reported as a correctness defect and changed~\cite{spark36447}. The two treatments are the two sides of a familiar equivalence, between binding a name to an expression and substituting the expression for each use of the name. The equivalence holds when the expression does not perform an effect and reads only inputs that are fixed for the whole statement, as the clock is; it fails for \code{uuid()}, because each substituted copy draws again. A default stored in table metadata is in a weaker position than the query, because a stored default does not have syntax in which its author could state whether one value was intended for each row or for each write, and every engine that writes to the table must make the same choice.
 
 \subsection{Dependency Tracking}
 
@@ -285,7 +323,7 @@ Researchers and practitioners in databases and in programming languages have eac
 
 Each database label answers a specific question, such as whether an optimizer may fold a call into a constant or move it past a join, and answers it for an engine that expects to be the only evaluator. The labels are conclusions from which the evidence has been discarded. A reader in another environment needs different conclusions from the same evidence (whether it may rely on a file's statistics, or reuse a result a week later), and it cannot derive them from the label. A label such as \emph{deterministic} is a single bit, the answer to the question that the writer's optimizer asked about the writer's own environment. It does not say which inputs the function reads, so a reader cannot determine from it whether any of those inputs has a different value in the reader's environment, which is what the reader's questions turn on. The language terms are more general and, in common use, equally lossy: \emph{impure} does not distinguish a function that reads the time zone database from one that deletes files.
 
-An analysis of coeffects and effects retains the evidence. For each function it records what the function reads (the session's time zone, the clock, a version of the Unicode tables, its own earlier evaluations) and what it does, and it combines those sets over an expression. The labels of Table~\ref{tab:vocab} then become queries against the sets. An expression is deterministic for a given evaluator when everything that it reads is fixed for that evaluator, and immutable in PostgreSQL's sense when every such input has been fixed permanently. The last row of the table is answered in the same way: two engines agree on an expression when they bind each of its inputs to the same value, and where they disagree, the set identifies the input responsible.
+An analysis of coeffects and effects retains the evidence. For each function it records what the function reads (the session's time zone, the clock, a version of the Unicode tables, its own earlier evaluations) and what it does, and it combines those sets over an expression. The labels of Table~\ref{tab:vocab} then become queries against the sets. An expression is deterministic for a given evaluator when everything that it reads is fixed for that evaluator and it does not advance a state of its own, and immutable in PostgreSQL's sense when every such input has been fixed permanently. The last row of the table is answered in the same way: two engines agree on an expression when they bind each of its inputs to the same value, and where they disagree, the set identifies the input responsible.
 
 \section{Declared Inputs and Recorded Context}
 \label{sec:proposal}
@@ -294,17 +332,20 @@ The proposal has two parts, one for each half of the problem. The specification-
 
 \subsection{Declared Inputs}
 
-In place of the single \code{deterministic} flag that the Iceberg specifications define at present, each function $f$ carries a declaration of the set $\reads_f$ of things that it reads and the set $\does_f$ of things that it can do. Let $\top$ denote the set of all coeffects or of all effects, as appropriate. The sets for an expression $e$ are computed over its tree:
+In place of the single \code{deterministic} flag that the Iceberg specifications define at present, each function carries a declaration of what it reads and of what it can do. An operator is a function for this purpose: \code{quantity / 2} is an application of the division function to two arguments, and \code{=} and \code{AND} are functions that return booleans. What an expression reads and can do is then computed over its tree, from the leaves to the root:
 \begin{enumerate}[leftmargin=*]
-  \item A constant reads nothing and does nothing: $\reads(c) = \does(c) = \emptyset$.
+  \item A constant reads nothing and does nothing.
   \item A field reference reads that field of the current row.
-  \item An application $f(e_1, \ldots, e_n)$ reads $\reads_f \cup \bigcup_i \reads(e_i)$ and can do $\does_f \cup \bigcup_i \does(e_i)$, less whatever $f$ declares that it discharges. For example, \code{coalesce} discharges the possibility of a null in its earlier arguments if its last argument cannot be null.
-  \item A function without a declaration has $\reads_f = \does_f = \top$.
+  \item An application reads whatever its function reads together with whatever each of its arguments reads, and can do whatever its function can do together with whatever each of its arguments can do, less whatever the function is declared to discharge. For example, \code{coalesce} discharges the possibility of a null in its earlier arguments.
+  \item A function without a declaration is taken to read everything and to be able to do anything.
 \end{enumerate}
 
-Under rule~4, an author who declares nothing forfeits optimizations and retains correctness, which is the order of priorities that a database requires. Each declaration written later recovers some performance, and the remaining risk is a declaration that omits an input.
+Three features of the computation recur in what follows. It \emph{accumulates}: \code{upper(trim(coalesce(my\_udf(), 'n/a')))} reads the clock if \code{my\_udf} does, however many functions enclose the call. An enclosing function can \emph{discharge} something that an argument can do, as \code{coalesce} does for a null, and can narrow what an argument reads, as truncation to the day does for a reading of the clock. Where two arguments read the same input, their readings \emph{combine} into one, which is sound only if the whole expression is evaluated in one context; an author who needs a particular value for part of an expression writes it into the text, as \code{AT TIME ZONE} does for a zone.
+
+Under rule~4, an author who declares nothing forfeits optimizations and retains correctness, which is the order of priorities that a database requires. Each declaration written later recovers some performance, and the remaining risk is a declaration that omits an input. Section~\ref{sec:formal} states the rules in a notation, and works through \code{coalesce} and the truncated clock.
 
 \subsection{Recorded Context}
+\label{sec:recorded}
 
 The knowledge that an expression depends on a hidden input is insufficient. The readers in Sections~\ref{sec:tz} and~\ref{sec:lower} could have known that \code{cast(event\_ts AS date)} reads the time zone database and that \code{lower} reads a locale, and each would still have omitted rows, because each needed the specific release and the specific locale that the writer had used. The same holds for inputs unrelated to language or geography:
 \begin{itemize}[leftmargin=*]
@@ -316,40 +357,404 @@ The knowledge that an expression depends on a hidden input is insufficient. The 
 
 The second part of the proposal is therefore to record the context, using identifiers on which implementations agree (a Unicode version, or a time zone database release such as \code{2026b}), in two places. With each stored expression, the metadata records the intended binding of each input, in one of the forms \ref{b:expr}--\ref{b:group}. With each stored result, it records the bindings that the writer used. The record can cover a whole file or a whole segment of an index, with one entry for all the values within it.
 
-Let $\rho_w$ be the context recorded with a stored result of $e$, and $\rho_r$ the context of a reader. The reader may rely on the result if $\rho_r(k) = \rho_w(k)$ for every $k \in \reads(e)$, or if it can construct an environment in which that holds, as an engine can usually change its error mode on request. Otherwise the reader declines the result and reads the files that it might have skipped, which costs time and leaves the query result correct. An expression that records nothing is analyzed as though it had been evaluated in an unknown context. Not every coeffect can be recorded usefully: another table can be recorded as a snapshot identifier, but the current time can be recorded only as the instant that a query bound, and entropy cannot be recorded.
+A reader may rely on a stored result if, for every input that the expression reads, the value in the reader's own context equals the value that the writer recorded, or if the reader can construct an environment in which that holds, as an engine can usually change its error mode on request. Otherwise the reader declines the result and reads the files that it might have skipped, which costs time and leaves the query result correct. An expression that records nothing is analyzed as though it had been evaluated in an unknown context. Not every input can be recorded usefully: another table can be recorded as a snapshot identifier, but the current time can be recorded only as the instant that a query bound, and entropy cannot be recorded.
+
+The reader's value and the stored result need not come from the same arguments, and seldom do. The writer of a Bloom filter over \code{lower(city)} applies the expression to the values in a file, the reader applies it to a constant from a query, and the two need never be given the same string. The reader relies on a negative fact, that the file does not contain the value sought, and the fact is reliable only if a row holding that value would have entered the filter as the string for which the reader probes. The explicit arguments of the two evaluations may differ freely; what must agree is everything implicit, which is to say the values of the hidden inputs and the definitions to which the names of functions resolve. Two results so related are called \emph{comparable}.
 
 An identifier is weaker evidence than the value that it denotes, since two parties can resolve one name differently without either detecting it. Where the resolved value is small, as a UTC offset is, recording it beside the name permits a reader to detect the inconsistency.
 
 \subsection{Tractability}
 
-Neither part of the proposal would be practical for programs in general. By Rice's theorem~\cite{rice1953}, no algorithm decides any non-trivial semantic property of programs in a Turing-complete language, so an analysis must either reject some correct programs or approximate. SQL as a whole is not exempt, since recursive queries make it Turing-complete. Expressions as they are commonly stored are exempt: they are trees of named functions over columns and constants, without loops, recursion or variables, so every evaluation terminates, and $\reads(e)$ is found in one pass over the tree.
+Neither part of the proposal would be practical for programs in general. By Rice's theorem~\cite{rice1953}, no algorithm decides any non-trivial semantic property of programs in a Turing-complete language, so an analysis must either reject some correct programs or approximate. SQL as a whole is not exempt, since recursive queries make it Turing-complete. Expressions as they are commonly stored are exempt: they are trees of named functions over columns and constants, without loops, recursion or variables, so every evaluation terminates, and what an expression reads is found in one pass over the tree.
 
 The undecidable part is confined to the bodies of functions, which the proposal does not analyze. It accepts the declaration of the party that defined the function and applies rule~4 when there is none. A user-defined function whose declaration is absent therefore costs only performance. A function whose declaration is incorrect is outside the analysis, and conclusions about any expression that calls it are only as sound as that declaration. The companion proposal distinguishes declarations by source (the specification, an engine that checked the function body, an administrator, or the author) and suggests that a declaration on which a query result depends be required to come from one of the first three.
 
 The cost to users is small. Declarations attach to the functions in a catalog and are written once by the party that defines each function. An analyst who writes a predicate over \code{lower(city)} does not see a coeffect.
+
+\section{The Proposal in Notation}
+\label{sec:formal}
+
+The preceding sections state the problem and the proposal in prose. This section restates both in a notation, for readers who want the cases and the rules in a form that can be checked, and it can be omitted without loss to the argument. It introduces the notation (Section~\ref{sec:notation}), restates each case of Sections~\ref{sec:sort} to~\ref{sec:memo} in it (Section~\ref{sec:restated}), gives the rules of Section~\ref{sec:proposal} as inference rules with three worked examples (Section~\ref{sec:composition}), and states the reader's check (Section~\ref{sec:check}). Section~\ref{sec:scala} then sketches the requirement half in an existing language.
+
+\subsection{Notation}
+\label{sec:notation}
+
+The notation is assembled from the literature of Section~\ref{sec:background}, without new symbols. A hidden input is written as an implicit parameter in the syntax of Lewis et al.~\cite{lewis2000}, a name prefixed with a question mark, so that \ip{tz} is the session time zone and \ip{locale} the default locale of the evaluating process; Table~\ref{tab:params} lists the parameters used in this paper. An expression that reads a parameter leaves it free, and the construct $e \with \ip{k} = v$, also from Lewis et al., binds the parameter to $v$ within $e$.
+
+\begin{table}[t]
+  \caption{Implicit parameters used in this paper. The last column gives the differences of Section~\ref{sec:formats} under which two evaluations commonly bind the parameter to different values.}
+  \label{tab:params}
+  \small
+  \begin{tabularx}{\columnwidth}{@{}lYl@{}}
+    \toprule
+    Parameter & Denotes & Differs under \\
+    \midrule
+    \ip{clock} & The current time & every evaluation \\
+    \ip{entropy} & A source of entropy & every evaluation \\
+    \ip{tz} & The session time zone & \ref{d:config} \\
+    \ip{user} & The session's user & \ref{d:config} \\
+    \ip{locale} & The default locale of the process & \ref{d:host} \\
+    \ip{collate} & The collation rules in force & \ref{d:release}--\ref{d:host} \\
+    \ip{tzdb} & The release of the time zone database & \ref{d:release} \\
+    \ip{unicode} & The version of the Unicode tables & \ref{d:release} \\
+    \ip{math} & The runtime's implementation of the numeric functions & \ref{d:release} \\
+    \ip{def}$(f)$ & The definition to which the name $f$ resolves & \ref{d:vendor}, \ref{d:release} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Two judgments are used. The static judgment
+\[ \Gamma \at R \vdash e : \tau \bang E \]
+states that, for a row of schema $\Gamma$, the expression $e$ has type $\tau$, requires the context $R$ and may perform the effects $E$. The requirement annotates the context, as in the flat coeffect calculus of Petricek et al.~\cite{petricek2014}; the effect follows the type, as in the effect systems that descend from Lucassen and Gifford~\cite{lucassen1988}; and Gaboardi et al.~\cite{gaboardi2016} treat the two annotations in one system. Here $R$ is a set of fields of the row and implicit parameters, and $E$ is a set of effect labels, of which this paper uses $\eff{null}$ (the result may be null), $\eff{err}$ (evaluation may raise an error) and $\eff{adv}_s$ (evaluation advances the state $s$). Because $\Gamma$ and $\tau$ are seldom at issue, the judgment is abbreviated to $e \at R \bang E$, and to $e \at R$ where the effects are not at issue either. The dynamic judgment $\rho \vdash e \evalsto v$ is the usual one of big-step semantics: in the context $\rho$, which assigns a value to each implicit parameter and to each field of the current row, $e$ evaluates to $v$.
+
+The two judgments keep apart two things that the word \emph{coeffect} is sometimes used for. A coeffect is a requirement: the appearance of \ip{tz} in $R$ states that the expression reads the session time zone, and does not state or contain the zone. The value belongs to the context, as $\rho(\ip{tz})$, and differs from one evaluation to the next while the requirement stays the same. For an expression $e$ that reads the clock and converts the reading to a local date, the two statements are
+\begin{align*}
+  & e \at \{\ip{clock}, \ip{tz}, \ip{tzdb}\} \\
+  & \rho_w = \{\ip{clock} \mapsto t,\ \ip{tz} \mapsto \code{America/Vancouver},\ \ip{tzdb} \mapsto \code{2026b}\}
+\end{align*}
+The first is a property of the expression, obtained by analysis, and is the same for every evaluation. The second is a property of one stored result, obtained by observing the context in which that result was computed. The analysis of this paper computes requirements, and its use is to determine which values of the context an evaluator has to record and compare (Section~\ref{sec:check}); it does not yield the values, and a requirement does not assert what any value was.
+
+The motivating failure of Section~\ref{sec:sort} is stated in three lines. With \code{xs} for the list of files,
+\begin{align*}
+  & \code{sort(xs)} \at \{\code{xs}, \ip{collate}\} \\
+  \rho_1 & \vdash \code{sort(xs)} \evalsto \langle\code{Makefile}, \code{README}, \code{build.sh}\rangle \\
+  \rho_2 & \vdash \code{sort(xs)} \evalsto \langle\code{build.sh}, \code{Makefile}, \code{README}\rangle
+\end{align*}
+where $\rho_1(\ip{collate})$ is the \code{C} locale and $\rho_2(\ip{collate})$ is \code{en\_US.UTF-8}. The last row of Table~\ref{tab:senses} is the difference between $\code{sort(xs)}$, in which \ip{collate} is free, and $\code{sort(xs)} \with \ip{collate} = \code{C}$, in which it is bound and which requires only $\{\code{xs}\}$. A pure expression is one for which $e \at F \bang \emptyset$ holds with $F$ containing fields only, and the pairing of an effect with a coeffect that constitutes state appears as the same subscript on both sides of a judgment, as in $\code{rand()} \at \{\ip{s}\} \bang \{\eff{adv}_s\}$.
+
+The name of a function is itself a free name of every expression that calls it, resolved in the bindings of whichever engine evaluates the call, and \ip{def}$(f)$ stands for the definition so found. Every application of $f$ reads \ip{def}$(f)$ unless the specification of the table format defines $f$, in which case the binding is fixed in the text of the specification. To keep the displayed sets short, \ip{def}$(f)$ is written only where it is the input at issue.
+
+\subsection{The Cases Restated}
+\label{sec:restated}
+
+Each case is given as a judgment for its expression, followed, where the case turns on them, by the two evaluations that disagree. The sorted index of Section~\ref{sec:sort} was restated above; the others follow in the order of the earlier sections, and Table~\ref{tab:cases} collects all of them.
+
+\paragraph{The index on text (Section~\ref{sec:classical}).} The label \code{IMMUTABLE} asserts $e \at F \bang \emptyset$ for a set $F$ of columns only, the comparisons on which the index was built satisfied $e \at F \cup \{\ip{collate}\}$, and the upgrade changed $\rho(\ip{collate})$ on a host where nothing else had changed.
+
+\paragraph{The time zone revision (Section~\ref{sec:tz}).} With $c$ for \code{cast(event\_ts AS date)}, and with the event at 07:30 UTC on 2~November:
+\begin{align*}
+  & c \at \{\code{event\_ts}, \ip{tz}, \ip{tzdb}\} \\
+  \rho_w & \vdash c \evalsto \code{2026-11-02} && \rho_w(\ip{tzdb}) = \code{2026b} \\
+  \rho_r & \vdash c \evalsto \code{2026-11-01} && \rho_r(\ip{tzdb}) < \code{2026b}
+\end{align*}
+The two contexts agree on \code{event\_ts} and on \ip{tz}, and differ only in \ip{tzdb}. Writing the zone into the expression with \code{AT TIME ZONE} binds \ip{tz} and leaves \ip{tzdb} free, which is why that precaution does not prevent the failure.
+
+\paragraph{Case mapping (Section~\ref{sec:lower}).} The function as released satisfies $\code{lower(city)} \at \{\code{city}, \ip{locale}, \ip{unicode}\}$, and the first consequence is a writer and a reader that differ in \ip{locale}. With $s$ for \code{'D\.{I}YARBAKIR'}:
+\begin{align*}
+  \rho_w & \vdash \code{lower(}s\code{)} \evalsto \code{diyarbak\i{}r} && \rho_w(\ip{locale}) = \code{tr} \\
+  \rho_r & \vdash \code{lower(}s\code{)} \evalsto \code{diyarbakir} && \rho_r(\ip{locale}) = \code{en}
+\end{align*}
+The second consequence concerns the predicate as a whole, whose judgment is $\code{lower(city) = lower('Z\"URICH')} \at \{\code{city}, \ip{locale}, \ip{unicode}\}$. The set lists \ip{locale} once although both operands read it, because a requirement is a statement about the one context in which the whole tree is evaluated (Section~\ref{sec:composition}). Spark evaluated the right operand in the driver's context $\rho_d$ and the left in an executor's context $\rho_x$, with $\rho_d(\ip{locale}) \neq \rho_x(\ip{locale})$. A constant folded by the driver is a stored result, short-lived though it is, and the executors relied on it without the check of Section~\ref{sec:check}. The correction proposed for the defect is a binding, $\code{lower(city)} \with \ip{locale} = \code{root}$, made inside the definition of the function, so that the corrected \code{lower} requires only $\{\code{city}, \ip{unicode}\}$; values stored before and after the correction were computed under different values of \ip{def}$(\code{lower})$.
+
+\paragraph{Division (Section~\ref{sec:div}).} The operator's name is the free name here, and the two engines resolve it to different definitions, which differ even in the type of the result:
+\begin{align*}
+  & \code{quantity / 2} \at \{\code{quantity}, \ip{def}(\code{/})\} \\
+  \rho_w & \vdash \code{quantity / 2} \evalsto \code{3} && \text{Trino's } \ip{def}(\code{/}) \\
+  \rho_r & \vdash \code{quantity / 2} \evalsto \code{3.5} && \text{Spark's } \ip{def}(\code{/})
+\end{align*}
+A definition in the specification binds \ip{def}$(\code{/})$ for every engine, which is lexical scope applied at the level of the table format, and the requirement that remains is $\{\code{quantity}\}$.
+
+\paragraph{Sine (Section~\ref{sec:float}).} The engine's own definition of the function is the same in both evaluations, and that definition reads a parameter of the runtime:
+\begin{align*}
+  & \code{sin(x)} \at \{\code{x}, \ip{math}\} \\
+  \rho_w & \vdash \code{sin(1.5)} \evalsto \code{0.9974949866040544} && \rho_w(\ip{math}) \text{ is Java 11's} \\
+  \rho_r & \vdash \code{sin(1.5)} \evalsto \code{0.9974949866040543} && \rho_r(\ip{math}) \text{ is Java 17's}
+\end{align*}
+A call to \code{StrictMath} is a binding of \ip{math} inside the function's definition, and $\code{exp(x)} \at \{\code{x}\}$ holds as a result.
+
+\paragraph{Reuse (Section~\ref{sec:memo}).} The identifier and the clock have judgments of the same form, $\code{uuid()} \at \{\ip{entropy}\}$ and $\code{now()} \at \{\ip{clock}\}$, and differ in the extent over which one binding of the parameter is shared: SQL-92 binds \ip{clock} once for a statement, and a generator of identifiers is ordinarily expected to bind \ip{entropy} anew at each call. The two treatments of the \code{WITH} clause are the two sides of the equivalence between $\mathsf{let}\ b = e_1\ \mathsf{in}\ e_2$ and the substitution of $e_1$ for $b$ in $e_2$, which holds when $e_1$ does not perform an effect and requires only parameters that are bound once for the whole statement.
+
+\paragraph{The seven-day view (Section~\ref{sec:memo}).} For a view whose query $q$ selects from \code{orders} with the predicate \code{order\_ts > now() - INTERVAL '7' DAY}, the judgment is $q \at \{\code{orders}, \ip{clock}\}$. A freshness check that examines only the source tables compares $\rho_r(\code{orders})$ with $\rho_w(\code{orders})$, as snapshot identifiers, without comparing the two contexts on \ip{clock}. The Trino defect is an engine that behaves as though the declarations were $\code{current\_timestamp} \at \{\ip{clock}\}$ and $\code{now()} \at \emptyset$.
+
+\subsection{Composition}
+\label{sec:composition}
+
+Each function $f$ carries a declaration in three parts: the set $\reads_f$ of what the function itself reads, the set $\does_f$ of the effects that it can itself perform, and, for each argument position $i$, the set $\handles_{f,i}$ of the effects that it discharges when they arise in that argument. Let $\top$ denote the set of all coeffects or of all effects, as appropriate. Rule~4 of Section~\ref{sec:proposal} is \rulename{Default} below.
+
+The requirement and the effects of an expression are computed from its tree by the rules of Figure~\ref{fig:rules}, in a single pass from the leaves to the root.
+
+\begin{figure}[t]
+  \small
+  \begin{gather*}
+    \frac{}{c \at \emptyset \bang \emptyset}\ \rulename{Const}
+    \qquad
+    \frac{}{x \at \{x\} \bang N_x}\ \rulename{Field} \\[1.5ex]
+    \frac{e_i \at R_i \bang E_i \quad (1 \le i \le n)}
+         {f(e_1, \ldots, e_n) \at \reads_f \oplus R_1 \oplus \cdots \oplus R_n \bang \does_f \cup \bigcup_i (E_i \setminus \handles_{f,i})}\ \rulename{App} \\[1.5ex]
+    \frac{e \at R \bang E \qquad R \text{ admits } \ip{k} = v}
+         {(e \with \ip{k} = v) \at R \setminus \ip{k} \bang E}\ \rulename{Bind} \\[1.5ex]
+    \frac{f \text{ has no declaration}}
+         {\reads_f = \does_f = \top \qquad \handles_{f,i} = \emptyset}\ \rulename{Default}
+  \end{gather*}
+  \caption{Composition of declared requirements and effects over an expression tree. $N_x$ is $\{\eff{null}\}$ for an optional field $x$ and $\emptyset$ for a required one.}
+  \label{fig:rules}
+\end{figure}
+
+Rule \rulename{App} accumulates: whatever a subexpression reads or does is retained at every enclosing application unless that application is declared to remove it, so that \code{upper(trim(coalesce(my\_udf(), 'n/a')))} reads the clock if \code{my\_udf} does, however many functions enclose the call. The possibility of a null is carried as an effect, as in the companion proposal: a function that returns null for a null argument declares nothing, since the $\eff{null}$ of its argument passes through \rulename{App} unchanged, and only a function that can return null for non-null arguments places $\eff{null}$ in $\does_f$.
+
+An accurate declaration is one under which the static judgment predicts the dynamic one. Let $\rho[r]$ denote the context $\rho$ with the fields of the current row set to the row $r$. If $e \at R \bang E$, if $E$ contains no $\eff{adv}_s$, and if two contexts $\rho$ and $\rho'$ agree on every implicit parameter in $R$, then for every row $r$, $\rho[r] \vdash e \evalsto v$ implies $\rho'[r] \vdash e \evalsto v$, where $v$ may be a null or an error. Under the two contexts, that is, $e$ denotes one function from rows to results. The declaration of $f$ is accurate when this holds for every application of $f$ to values, and the property then holds for every expression by induction on its tree, which is the sense in which the analysis is as sound as the declarations. The property is stated over all rows because comparability (Section~\ref{sec:recorded}) concerns two evaluations on different arguments: under contexts that agree on the parameters in $R$, among them the definitions to which the names of functions resolve, a result that a writer stored and a value that a reader computes are results of one function.
+
+\subsubsection{Discharging an effect}
+
+SQL's \code{coalesce(}$e_1$\code{,} $e_2$\code{)} returns the value of $e_1$ unless that value is null, in which case it returns the value of $e_2$. Its behavior is fixed by the SQL standard, and its declaration is $\reads_{\code{coalesce}} = \does_{\code{coalesce}} = \emptyset$, $\handles_{\code{coalesce},1} = \{\eff{null}\}$ and $\handles_{\code{coalesce},2} = \emptyset$. Rule \rulename{App} then gives
+\[ \code{coalesce(}e_1\code{,}\,e_2\code{)} \at R_1 \oplus R_2 \bang (E_1 \setminus \{\eff{null}\}) \cup E_2 . \]
+The declaration discharges the null of the first argument unconditionally, and it does not need a separate condition that the second argument be non-null: the effects of the second argument pass through undischarged, so the result can be null exactly when $\eff{null} \in E_2$. The second argument need not be a literal for the discharge to be complete, since any $e_2$ with $\eff{null} \notin E_2$ suffices. In the terms of Plotkin and Pretnar~\cite{plotkin2009}, \code{coalesce} is a handler for $\eff{null}$ whose handling clause is its second argument, and the rule above is the usual typing of a handler, in which the effects of the handling clause join those that the handled computation retains.
+
+For a table with an optional column \code{nickname} and a required column \code{name}, the derivation of \code{coalesce(nickname, lower(name))} has four steps:
+\begin{align*}
+  \code{nickname} & \at \{\code{nickname}\} \bang \{\eff{null}\} \\
+  \code{name} & \at \{\code{name}\} \bang \emptyset \\
+  \code{lower(name)} & \at \{\code{name}, \ip{locale}, \ip{unicode}\} \bang \emptyset \\
+  \code{coalesce(}\ldots\code{)} & \at \{\code{nickname}, \code{name}, \ip{locale}, \ip{unicode}\} \bang \emptyset
+\end{align*}
+Were \code{name} optional, the second and third lines would carry $\eff{null}$ and so would the fourth, with the second argument as its source. Where the absence of a null is an obligation and not only a fact about the expression, as for the default value of a required field, the constraint belongs to the feature that stores the expression: the feature tests $\eff{null} \notin E$ at the root, and the test fails for a \code{coalesce} whose last argument can be null without any rule specific to \code{coalesce}. With $n$ arguments the declaration is $\handles_{\code{coalesce},i} = \{\eff{null}\}$ for $i < n$ and $\handles_{\code{coalesce},n} = \emptyset$.
+
+The discharge has two limits. It removes $\eff{null}$ and nothing else, so an $\eff{err}$ in $E_1$ remains in the result. It also does not alter the requirements: $R_2$ is part of the requirement although $e_2$ is evaluated only for the rows on which $e_1$ is null, because the sets are upper bounds over all rows, and the expression above reads \ip{locale} for every user without a nickname. A function can be declared to discharge the effects of an argument that it does not evaluate, as a conditional does for the branch that it does not take, only where the specification guarantees that the argument is not evaluated.
+
+\subsubsection{Combining and binding requirements}
+
+A requirement is, more exactly, a finite map from fields and parameters to constraints on their values. A bare \ip{k} constrains nothing beyond the parameter's being read, and $\ip{k} = v$ requires the value $v$, as a function does whose body was checked only under one setting of an error mode. The operator $\oplus$, which Petricek et al.\ use for the requirements of sibling subexpressions, here takes the union of the keys and the conjunction of the constraints on any key that occurs on both sides. Two bare occurrences of \ip{k} become one, and a bare \ip{k} combined with $\ip{k} = v$ becomes $\ip{k} = v$. The combination of $\ip{k} = v$ with $\ip{k} = v'$, for $v \neq v'$, is undefined, because a single context cannot satisfy both, and the analysis rejects an expression in which it arises.
+
+Rule \rulename{Bind} is the remedy for a rejected expression and the means of stating intention~\ref{b:expr}. A subexpression that binds a parameter removes it from its own requirement before \rulename{App} combines that requirement with those of its siblings, so that $f(x) + g(y)$ is rejected when $\reads_f$ contains $\ip{ansi} = \code{true}$ and $\reads_g$ contains $\ip{ansi} = \code{false}$, while $(f(x) \with \ip{ansi} = \code{true}) + g(y)$ requires $\{x, y, \ip{ansi} = \code{false}\}$. The side condition of the rule excludes a binding that contradicts a constraint already in $R$. SQL has several surface forms of the rule (\code{AT TIME ZONE}, \code{COLLATE}, an explicit locale argument), each of which binds one parameter and leaves free the others that the function reads, as Section~\ref{sec:restated} shows for \ip{tzdb}.
+
+That two bare occurrences combine into one is a claim about evaluation as well as a rule of the analysis: the whole tree is to be evaluated under one context. An engine that evaluates two subtrees in different processes either establishes that the processes agree on the combined requirement or treats the result of one subtree as a stored result subject to the check of Section~\ref{sec:check}, and the driver and the executors of Section~\ref{sec:lower} did neither.
+
+\subsubsection{Coarsening a graded requirement}
+
+Some constraints carry a parameter of their own, which the coeffect literature calls a grade, and the clock is the main example. Let $\ip{clock}/g$ denote a read of the clock at granularity $g$, meaning that the expression cannot distinguish two instants that fall between the same pair of consecutive boundaries of $g$. A stored result with requirement $\ip{clock}/g$ remains valid until the first boundary of $g$ after the instant at which it was computed. Three rules govern the grade.
+\begin{enumerate}[leftmargin=*]
+  \item \emph{Leaves.} A function that reads the clock declares its grade: $\code{now()} \at \{\ip{clock}/\mathit{instant}\}$ and $\code{current\_date} \at \{\ip{clock}/\mathit{day}, \ip{tz}, \ip{tzdb}\}$, the boundaries of a day being those of the session time zone.
+  \item \emph{Coarsening.} A function may be declared to replace the grade of an argument with a coarser one, which is a discharge of part of a requirement. Truncation is the usual case: $\code{date\_trunc('hour', now())} \at \{\ip{clock}/\mathit{hour}, \ip{tz}, \ip{tzdb}\}$. A function that is not so declared preserves the grade, since a value that is constant between two boundaries remains constant under any function of it.
+  \item \emph{Combination.} For two grades of one parameter, $\oplus$ yields the coarsest grade that refines both. That grade is the finer of the two when their boundaries nest, as those of hours do within those of days in most time zones, and otherwise the grade whose boundaries are the union of theirs, as for weeks and months or for days in two zones.
+\end{enumerate}
+
+The seven-day view of Section~\ref{sec:memo} illustrates the three rules. Its predicate, \code{order\_ts > now() - INTERVAL '7' DAY}, requires $\ip{clock}/\mathit{instant}$, under which a stored result is not valid for any interval. Suppose that the predicate is rewritten with a truncated clock and given a second conjunct:
+\begin{verbatim}
+order_ts > date_trunc('day', now())
+             - INTERVAL '7' DAY
+AND order_ts <= date_trunc('hour', now())
+\end{verbatim}
+The first conjunct requires $\{\code{order\_ts}, \ip{clock}/\mathit{day}, \ip{tz}, \ip{tzdb}\}$, the subtraction of a constant having preserved the grade, and a stored result of it alone is valid until the next midnight in the session time zone. The second requires $\ip{clock}/\mathit{hour}$, and the conjunction requires
+\[ \ip{clock}/\mathit{day} \oplus \ip{clock}/\mathit{hour} = \ip{clock}/\mathit{hour} . \]
+The coarsening rule applies to the reading of the clock and not to every value derived from it. The expression \code{date\_trunc('hour', event\_ts + (now() - t))} changes once an hour for each row, at a boundary that depends on the row, and the analysis must leave its grade at $\mathit{instant}$.
+
+The pattern is not specific to time. A grade is a partition of the values of a parameter into classes that the expression cannot distinguish; a function coarsens the grade of its argument when its result depends only on the class in a coarser partition; and $\oplus$ takes the common refinement of two partitions. The session's user is a second instance. A row filter that compares \code{current\_user} with a column reads \ip{user} at the grade of identity, and a result computed for one user can be reused only for that user. A function that tests whether the session's user belongs to a named group coarsens the grade to membership in that group, so that a result computed for one member of \code{analysts} serves every other member; a disjunction of two such tests, on \code{analysts} and on \code{audit}, combines to the partition into four classes by membership in each, and a result can be shared within a class. No formal treatment of grades is attempted here, and the companion proposal discusses the grade of the clock further.
+
+\subsection{Intentions and the Reader's Check}
+\label{sec:check}
+
+The three kinds of intention of Section~\ref{sec:context} have forms in the notation. An input of kind~\ref{b:expr} is bound in the stored text, as $e \with \ip{tz} = z$, after which the expression no longer requires it. Inputs of the other two kinds remain free, and the stored expression carries an \emph{intention} $\beta(\ip{k})$ for each. For kind~\ref{b:eval} the intention is $\eff{eval}_\sigma$: every evaluator binds the parameter itself, once for each extent $\sigma$, where $\sigma$ is a row, a statement or a longer unit. The clock under SQL-92 is $\eff{eval}_{\mathit{statement}}$, and the two readings of the load job in Section~\ref{sec:memo} are $\eff{eval}_{\mathit{row}}$ and $\eff{eval}_{\mathit{statement}}$ for \ip{entropy}. For kind~\ref{b:group} the intention is $\eff{agree}$: an evaluator may bind the parameter to any value, records the value with each result, and compares only results whose recorded values are equal.
+
+Let $e \at R$ be a stored expression, $\rho_w$ the context recorded with a stored result of $e$, and $\rho_r$ the context of a reader. The reader's own result is comparable with the stored one, in the sense of Section~\ref{sec:recorded}, and the reader may rely on the stored result, if the following holds for every parameter \ip{k} in $R$, or if it can construct an environment in which it holds, as an engine can usually change its error mode on request.
+\begin{enumerate}[leftmargin=*]
+  \item Where $\beta(\ip{k}) = \eff{agree}$, or where $R$ constrains the parameter to a value, $\rho_r(\ip{k}) = \rho_w(\ip{k})$.
+  \item Where $\beta(\ip{k}) = \eff{eval}_\sigma$, the reader's evaluation lies within the extent $\sigma$ in which the result was computed and, for a graded parameter, $\rho_r(\ip{k})$ and $\rho_w(\ip{k})$ fall in the same class of the grade.
+\end{enumerate}
+The conditions do not mention the fields in $R$, since the rows to which the writer and the reader apply the expression are ordinarily different. Otherwise the reader declines the result and reads the files that it might have skipped, which costs time and leaves the query result correct. A parameter bound in the text does not impose a condition on the reader's ambient context, because both parties evaluate under the binding. An expression that records nothing is analyzed as though it had been evaluated in an unknown context. Not every coeffect can be recorded usefully: another table can be recorded as a snapshot identifier, but the current time can be recorded only as the instant that a query bound, and entropy cannot be recorded, so that a result that read \ip{entropy} satisfies the second condition for no later evaluation. Table~\ref{tab:cases} applies the check to each case of Sections~\ref{sec:sort} to~\ref{sec:memo}.
+
+\begin{table*}[t]
+  \caption{The cases of this paper in the notation of Section~\ref{sec:notation}, with the outcome of the reader's check. The intentions are assumed for illustration; each is one that the author of the expression could plausibly have stated.}
+  \label{tab:cases}
+  \small
+  \begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.11\textwidth}>{\raggedright\arraybackslash}p{0.19\textwidth}>{\raggedright\arraybackslash}p{0.12\textwidth}>{\raggedright\arraybackslash}p{0.15\textwidth}>{\raggedright\arraybackslash}p{0.15\textwidth}Y@{}}
+    \toprule
+    Case & Expression & Parameters required & Intention & Writer and reader & Outcome \\
+    \midrule
+    Sorted index (\S\ref{sec:sort}) & \code{sort(xs)} & \ip{collate} & $\eff{agree}$ & \code{C} and \code{en\_US.UTF-8} & Indexes from the two groups of nodes are not compared; binding $\ip{collate} = \code{C}$ removes the requirement \\
+    \addlinespace
+    Index on text (\S\ref{sec:classical}) & comparisons on a text column & \ip{collate} & $\eff{agree}$ & rules before and after glibc 2.28 & The index is declined until it is rebuilt \\
+    \addlinespace
+    Time zone revision (\S\ref{sec:tz}) & \code{cast(event\_ts AS date)} & \ip{tz}, \ip{tzdb} & \ip{tz} bound to the zone; \ip{tzdb}: $\eff{agree}$ & \code{2026b} and an earlier release & The reader declines the statistics and scans the file \\
+    \addlinespace
+    Case mapping, stored (\S\ref{sec:lower}) & \code{lower(city)} & \ip{locale}, \ip{unicode} & \ip{locale} bound to the root locale; \ip{unicode}: $\eff{agree}$ & \code{tr} and \code{en} & Both evaluate under the binding and agree; without it, the filter is declined \\
+    \addlinespace
+    Case mapping, one query (\S\ref{sec:lower}) & \code{lower(city) = lower('Z\"URICH')} & \ip{locale}, \ip{unicode} & as above & driver and executor & The driver does not fold the constant unless the executors agree on \ip{locale} \\
+    \addlinespace
+    Division (\S\ref{sec:div}) & \code{quantity / 2} & \ip{def}$(\code{/})$ & bound by the specification & Trino and Spark & With the operator defined, no comparison is needed; otherwise the statistics are declined \\
+    \addlinespace
+    Sine (\S\ref{sec:float}) & \code{sin(x)} & \ip{math} & $\eff{agree}$ & Java 11 and Java 17 & The reader declines the stored values and evaluates the expression \\
+    \addlinespace
+    Identifier default (\S\ref{sec:memo}) & \code{uuid()} & \ip{entropy} & $\eff{eval}_{\mathit{row}}$ or $\eff{eval}_{\mathit{statement}}$ & every writer & Each writer evaluates once for each stated extent, and no later evaluation reuses the value \\
+    \addlinespace
+    Seven-day view (\S\ref{sec:memo}) & \code{order\_ts > now() - INTERVAL '7' DAY} & \code{orders}, $\ip{clock}/\mathit{instant}$ & $\eff{eval}_{\mathit{statement}}$ & refresh and a later query & The stored result is stale at once; with \code{date\_trunc('day', now())} it is valid until midnight \\
+    \bottomrule
+  \end{tabularx}
+\end{table*}
+
+\section{A Compile-Time Sketch in Scala 3}
+\label{sec:scala}
+
+A general-purpose language with statically resolved implicit parameters can already express the requirement half of the scheme of Sections~\ref{sec:proposal} and~\ref{sec:formal}. This section sketches how, and then examines what the sketch costs its user. It does not propose a more convenient scheme, which would require more help from a compiler than context parameters provide. Scala~3 calls a parameter of this kind a context parameter, declared in a \code{using} clause and supplied by a \code{given} instance that the compiler finds by type~\cite{odersky2018}; Scala~2 called both \emph{implicit}. Figure~\ref{fig:scala}, which compiles under Scala 3.7.3, begins from a practice that exists today, chiefly in code that must run both in production and under automated test: a function that needs the time takes a \code{Clock} as a context parameter instead of consulting the host. Production code supplies the system clock. A test supplies a clock that it controls, which separates the time observed by the code under test from wall-clock time. The test can then advance its clock faster or slower than real time, or move it backwards, and so exhibit conditions that depend on time (an expiry, the passage of midnight, a daylight-saving transition, a clock that has been set back) without waiting for them to occur. The function's signature states that it reads the clock, and each caller chooses the binding, which is intention~\ref{b:eval} stated in a type.
+
+\begin{figure*}[t]
+\small
+\begin{verbatim}
+import java.time.{Clock, Instant, LocalDate, ZoneId}
+import java.time.zone.ZoneRules
+
+// Existing practice: the clock as a context parameter.
+def cutoff()(using clock: Clock): Instant = clock.instant().minusSeconds(7 * 86400)
+
+final case class Tz(id: ZoneId)                             // term level: ?tz
+type Rel = String & Singleton
+final class Tzdb[V <: Rel](val rules: ZoneId => ZoneRules)  // type level: ?tzdb at release V
+final case class Stored[A, V <: Rel](value: A)              // a result tagged with its release
+
+// Declaration: the cast reads ?tz and ?tzdb.
+def castDate[V <: Rel](ts: Instant)(using tz: Tz, db: Tzdb[V]): LocalDate =
+  LocalDate.ofInstant(ts, db.rules(tz.id).getOffset(ts))
+
+// App: a caller repeats what its callee requires.
+def dayStat[V <: Rel](ts: Instant)(using Tz, Tzdb[V]): Stored[LocalDate, V] =
+  Stored(castDate(ts))
+
+// Bind: a local given removes ?tz from the signature.
+def vancouverDay[V <: Rel](ts: Instant)(using Tzdb[V]): LocalDate =
+  given Tz = Tz(ZoneId.of("America/Vancouver"))
+  castDate(ts)
+
+// The reader's check, as an equality of types.
+def mayContain[V <: Rel](s: Stored[LocalDate, V], d: LocalDate)(using Tzdb[V]): Boolean =
+  s.value == d
+\end{verbatim}
+\caption{Requirements as context parameters in Scala~3, for the case of Section~\ref{sec:tz}.}
+\label{fig:scala}
+\end{figure*}
+
+The remainder of the figure extends the practice in two directions. A requirement can be held at the level of terms, as \code{Tz} is: the signature records that a zone is read, and the value arrives at run time. It can also be held at the level of types, as the release of the time zone database is in \code{Tzdb[V]}, where \code{V} is a singleton string type such as \code{"2026b"}. A stored result then carries the release in its type, and the reader's check of Section~\ref{sec:recorded} becomes an equality of types: a call to \code{mayContain} on a result of type \code{Stored[LocalDate, "2026b"]} compiles where a \code{given Tzdb["2026b"]} is in scope and is rejected, for want of a given instance of that type, where the only instance in scope is of another release. The rules of Figure~\ref{fig:rules} have counterparts in the remaining definitions: \code{dayStat} is an application, whose signature carries the requirements of the function that it calls, and \code{vancouverDay} is a binding, after which \code{Tz} is absent from the signature and \code{Tzdb[V]} remains.
+
+\subsection{Ergonomics}
+
+The sketch is correct and short, and it would be laborious to use at the scale of an engine's function library. The difficulties are of the following kinds.
+\begin{enumerate}[leftmargin=*]
+  \item \emph{Every requirement is declared at every level.} The compiler passes context parameters and does not infer them: each definition between the function that reads a parameter and the site that binds it must list the parameter in its own \code{using} clause, although no call passes it explicitly. Adding one requirement to a leaf function therefore changes the signature of every caller up to the binding, which is the accumulation of rule \rulename{App} performed by hand. The compiler does report each signature that lacks the parameter, so the labor is guided, and it is labor all the same.
+  \item \emph{The signatures outweigh the bodies.} In Figure~\ref{fig:scala}, \code{dayStat} has a body of one call and a signature that carries a type parameter and two context parameters, none of which the body mentions. A function library written in this style states its requirements many more times than it uses them.
+  \item \emph{A requirement held in a type spreads to every signature.} Because the release is the type parameter \code{V}, every definition that touches a \code{Tzdb} or a \code{Stored} value must be generic in \code{V}, including definitions that are indifferent to which release is in use. The language does not offer a way to say that some one release is in force throughout a computation without naming it in each signature.
+  \item \emph{Each parameter needs a type of its own.} Instances are found by type, so the zone cannot be passed as a bare \code{ZoneId}, which would be supplied to every context parameter of that type whatever its purpose. The wrapper \code{Tz} exists only to give the session time zone a distinct type, and a realistic vocabulary of parameters needs one such wrapper for each.
+  \item \emph{Requirements do not form sets.} The language does not provide an operator corresponding to $\oplus$. A context function type, such as \code{(Tz, Tzdb[V]) ?=> A}, permits a list of requirements to be given a name once and reused, which shortens the declarations without removing them; the requirements of two callees are still combined by writing out a third list, and a grade is combined only by whatever instances the programmer defines to relate one grade to another. Scala's intersection types do form such sets, and ZIO (Section~\ref{sec:monads}) uses them to have the compiler infer the combined requirement of two computations; it obtains the inference by making the requirement a type parameter of the wrapper in which every computation is written, which is the monadic style and not the plain functions of Figure~\ref{fig:scala}.
+  \item \emph{The diagnostics describe the mechanism and not the mistake.} A reader that holds another release, and calls \code{mayContain} on a result stored under \code{2026b}, is told that ``no given instance of type \code{Tzdb[("2026b" : String)]} was found for parameter \code{x\$3} of method \code{mayContain}''. The message is accurate, and it reports a missing value where the defect is a mismatch of releases, which the programmer must infer from the type.
+\end{enumerate}
+
+Several of these costs have one source. A context parameter is an ordinary parameter that the compiler fills in, so everything that a requirement needs beyond being filled in (inference along the call graph, union and coarsening, a diagnostic that knows what a release is) falls to the programmer. A scheme without those costs would have the compiler infer and combine requirements as it infers types, which is the province of the effect and coeffect systems of Section~\ref{sec:related} and beyond what context parameters were designed to do. This paper does not propose such a scheme.
+
+\subsection{Limits of the Mechanism}
+
+Four further limitations concern what the sketch can establish, however convenient it were made.
+\begin{enumerate}[leftmargin=*]
+  \item \emph{An omitted declaration is not always an error.} A definition that omits a requirement fails to compile only if no instance of the type is in scope where the definition is written. If one is, as when a library provides a default \code{Tz} taken from the host, the compiler binds the parameter there without notice, and the hidden input returns in the form that the scheme was meant to remove.
+  \item \emph{Only declared reads are tracked.} A body that obtains the zone from the Java runtime's \code{systemDefault} method reads the host, and its type does not record the read. The proposal shares this limitation, which is that of accurate declarations, and capture checking (Section~\ref{sec:related}) is the work in Scala that addresses it.
+  \item \emph{Effects are outside the mechanism.} A context parameter states what a function requires and does not state what it may do, so the discharge of Section~\ref{sec:composition} is not represented in the sketch.
+  \item \emph{The check holds within one compilation.} The writer and the reader of a table are separate programs, compiled years apart, so an equality of types cannot be checked between them. For stored expressions the comparison must be made at run time, on values recorded in metadata, and the sketch shows only the form that the comparison takes.
+\end{enumerate}
+
+\section{Monads and Their Composition}
+\label{sec:monads}
+
+The best-known means for a program's types to state what its code does is the monad, and a reader acquainted with functional programming may ask why the proposal is not stated in those terms. This section gives the reasons. None of them is new, and together they explain why the proposal uses sets.
+
+\subsection{What a Monad Records}
+
+Moggi~\cite{moggi1991} proposed monads as a semantics for computations that do something besides return a value, and Haskell adopted them as a programming device. A function from $A$ to $B$ that has an effect is given the type $A \to M\,B$, where $M$ identifies the effect: \code{State} if the function updates a value, \code{IO} if it interacts with the world outside the program. The monad supplies the operations that chain such functions together, and the signature of each function then states that the effect may occur.
+
+Inputs are treated in the same way. A computation that consults a configuration has the type \code{Reader Config B}, which is a function that has yet to be given its environment, so that a hidden input becomes a declared one. \code{State} covers both directions at once: a stateful computation is a function that takes the current state as an argument and returns the new state beside its result, and the read that this paper calls a coeffect and the write that it calls an effect appear in one signature (Section~\ref{sec:background}). Uustalu and Vene~\cite{uustalu2008} argued that dependence on context is better modeled by the dual notion, the comonad, and the work on coeffects developed from that observation.
+
+For any one kind of effect the approach works well. Peyton Jones~\cite{peytonjones2001} shows how far a careful choice of monad extends, to input and output, concurrency, exceptions and calls into foreign code.
+
+\subsection{Composition}
+
+The difficulty is composition, which matters more as a program grows. Two monads do not in general compose into a monad. The standard remedy, the monad transformer of Liang, Hudak and Jones~\cite{liang1995}, stacks one monad on another, and it has four costs.
+\begin{enumerate}[leftmargin=*]
+  \item \emph{The programmer chooses an order, and the order changes the meaning.} With state layered over failure, a failure discards the state accumulated up to that point; with failure layered over state, the state survives the failure. Neither is wrong, and a reader of the program must know which was chosen.
+  \item \emph{The whole stack appears in every type.} A function that uses one layer has a type that mentions all of them, or is written against a class of stacks and resolved to one where it is run, and code written for one stack must be lifted to run in another.
+  \item \emph{Common combinations are assembled by hand.} The combination of an environment, a log and a state is common enough that libraries provide it ready-made, as \code{RWS} in Haskell's transformer libraries and as \code{ReaderWriterState} in the Cats library for Scala. The name is simply the list of the layers, and the type describes the difficulty more candidly than a critic would: had the three monads composed, the combination would not have needed a definition of its own, or a library to maintain it. Later libraries for Scala enlarged the assembled type to include failure, and Figure~\ref{fig:fx} shows two of them.
+  \item \emph{Programs retreat to one type.} Beyond the combinations that libraries supply, many programs place every effect in \code{IO}, which records that some impure action may occur and nothing more. \code{IO} does not distinguish a function that reads the time zone database from one that deletes files.
+\end{enumerate}
+
+\begin{figure*}[t]
+\small
+\begin{verbatim}
+// ZIO: requirement, error and result are parameters of one type.
+def localDay(ts: Instant): ZIO[Tz, BadZone, LocalDate]
+val now:   ZIO[Any, Nothing, Instant]   = Clock.instant
+val today: ZIO[Tz, BadZone, LocalDate]  = now.flatMap(localDay)
+
+// cats-effect, concrete: IO has one parameter, and the others are supplied by transformers.
+type App[A] = Kleisli[[X] =>> EitherT[IO, BadZone, X], Tz, A]
+def localDay(ts: Instant): App[LocalDate]
+
+// cats-effect, tagless final: each capability is a constraint on F.
+def localDay[F[_]: Monad](ts: Instant)(using Ask[F, Tz], Raise[F, BadZone]): F[LocalDate]
+def today[F[_]: Monad: Clock](using Ask[F, Tz], Raise[F, BadZone]): F[LocalDate]
+\end{verbatim}
+\caption{One function, which converts an instant to a local date and can fail, in three encodings. The signatures are taken from definitions that compile under Scala 3.7.3 with ZIO 2.1.21, cats-effect 3.6.3 and cats-mtl 1.5.0; the bodies are omitted.}
+\label{fig:fx}
+\end{figure*}
+
+The three encodings in the figure differ in what a signature discloses.
+\begin{itemize}[leftmargin=*]
+  \item \emph{ZIO}~\cite{ziodocs}. The central type, \code{ZIO[R, E, A]}, has one parameter for the environment that a computation requires, one for the errors with which it can fail and one for the result, so that the result is the last of three parameters. The requirement of the time zone is visible as \code{Tz}. The reading of the clock is not: \code{Clock.instant} has the environment \code{Any}, because the library supplies a default clock, and \code{today} has the same type as \code{localDay} although it reads one input more.
+  \item \emph{cats-effect, concrete}~\cite{catseffect}. \code{IO[A]} has a single parameter, and its failures are untyped. A typed error and an environment are added by the transformers \code{EitherT} and \code{Kleisli}, in an order that the programmer chooses, which is the stack of the first cost above. A computation in \code{IO} can read the clock without any change to its type.
+  \item \emph{cats-effect, tagless final.} The function is written for any \code{F} that provides the capabilities listed: \code{Ask[F, Tz]} for the environment, \code{Raise[F, BadZone]} for the error, and \code{Clock} for the time. The capabilities are context parameters, they are not ordered, and the clock is among them, so that \code{today} differs from \code{localDay} in its signature as it does in what it reads.
+\end{itemize}
+
+The third encoding is the nearest of the three to the requirement sets of this paper, and it is the sketch of Section~\ref{sec:scala} with a monad for its result: it has the same merit, that every read is declared, and the same cost, that every signature between the read and the binding repeats the declaration. The first two show the hazard of the assembled type. Each has a designated place for requirements, and in each the clock, the hidden input of Section~\ref{sec:memo}, can be read without appearing there.
+
+The alternatives that the functional programming community has developed include classes of monads that abstract over the stack, and the extensible effects~\cite{kiselyov2013} and row-typed effects~\cite{leijen2014} that dispense with it. ZIO belongs with them in one respect: the environments required by two computations combine as an intersection of types, which does not have an order, and the compiler infers the intersection. Each moves away from an ordered stack and towards an unordered collection of effects, which is the form that the next subsection argues a stored expression requires.
+
+\subsection{Fit for Stored Expressions}
+
+A monad records an effect in the shape of a type: a wrapper around the result, which also determines how computations of that type are sequenced. A stored expression needs something else, a set of the things that its functions read and do, and the two differ on each point that matters to the proposal (Table~\ref{tab:monads}).
+
+\begin{table}[t]
+  \caption{A stack of monads and a set of requirements and effects, compared for the purposes of stored expressions.}
+  \label{tab:monads}
+  \small
+  \begin{tabularx}{\columnwidth}{@{}>{\raggedright\arraybackslash}p{0.2\columnwidth}YY@{}}
+    \toprule
+    Concern & Stack of monads & Set \\
+    \midrule
+    Combining two subexpressions & Requires one stack that contains both, in a chosen order & Union, which has no order \\
+    \addlinespace
+    Order of evaluation & Fixed by the sequencing of the monad & Not fixed; siblings in the tree are unordered \\
+    \addlinespace
+    Discharge & Running one layer, at its position in the stack & Removal of one member, wherever it arose \\
+    \addlinespace
+    What a read depends on & One environment type for all reads & One named parameter for each \\
+    \addlinespace
+    Storage and exchange & A type in one programming language & A list of names, serialized in metadata \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Two rows of the table matter most. The first is the order of evaluation. An expression is a tree whose arguments are siblings, and table formats do not specify the order in which an engine evaluates them, which optimizers rearrange freely. A monadic rendering of the same expression must sequence the arguments, and thereby states an order that the format does not define and that engines do not observe. The second is exchange. The requirement of a stored expression is data: one engine writes it into table metadata, and engines written in other languages read it years later and compare it with their own contexts. A set of parameter names can be written down and compared by any of them, whereas a transformer stack is a type, meaningful to one compiler.
+
+The row on reads repeats an observation of Section~\ref{sec:vocab}. \code{Reader Config} states that a computation reads the configuration and does not state which part, as \code{IO} states that a computation is impure and does not state how. Recovering the detail requires a constraint for each field that is read, at which point the program carries a set of named requirements, which is what an implicit parameter is. The single type that stands for a whole set, whether \code{IO} or \code{Reader Config}, has the defect of the \code{deterministic} flag.
+
+The objection concerns fit for this purpose and does not extend to monads in general. Monads do somewhat more of their work in whole programs, where Turing-completeness makes the problem harder. A program has loops, recursion and functions passed as values, so that what it reads and does cannot be found by one pass over a tree (Section~\ref{sec:proposal}), and the order in which its effects occur is observable and often essential. A type that tracks sequencing addresses a real difficulty there, and the cost of the stack buys something. A stored expression is a finite tree that always terminates, whose requirement is found in one pass and whose arguments are not ordered, so the sequencing that a monad provides answers a question that the expression does not raise. Within one program, in one language, whose author controls the stack, monads are in wide and successful use, and the discipline that they impose, of declaring what a computation reads and does, is the discipline that this paper recommends. The declarations repay their cost where evaluation is separated from authorship, and stored expressions are such a case. The form in which the declarations are made has to remain usable across that separation, and a set of names does so where a type in one language cannot.
 
 \section{Related Work}
 \label{sec:related}
 
 \paragraph{Functional relational programming.} Moseley and Marks~\cite{moseley2006} argued that most of the difficulty of software arises from state, and proposed keeping all essential state in relations and writing the remainder as pure functions. Their design assumes a single infrastructure that both holds the state and evaluates the functions. It observes that a constraint that calls a user-defined function can be invalidated by a change to the function, and suggests treating function definitions as data; it does not consider readers and writers separated in space and time, each with its own environment beneath the functions. Small expressions stored with relational data are nonetheless close to the architecture that the authors describe.
 
-\paragraph{Monads and comonads.} Moggi~\cite{moggi1991} proposed monads as a means for a program's types to state what its code does, and Peyton Jones~\cite{peytonjones2001} shows how far the approach extends, to input and output, concurrency, exceptions and foreign calls. Uustalu and Vene~\cite{uustalu2008} argued that dependence on context is better modeled by the dual notion, the comonad, from which the work on coeffects developed. Two monads do not in general compose into a monad. Monad transformers~\cite{liang1995} stack them in an order that the programmer must choose and that changes the meaning of the program. In practice many programs place all effects in a single type, \code{IO}, which records that some impure action may occur and nothing more. That outcome has the defect of the \code{deterministic} flag: one bit represents the whole set.
-
-\paragraph{Effect systems and capabilities.} Effect systems treat the set as primary. Koka~\cite{leijen2014} gives every function a type that includes a row of its effects, and the rows of two functions merge. Capture checking in Scala~3~\cite{boruchgruszecki2023} treats an effect as an action that code can perform only while it holds a capability, an ordinary value passed as an argument, and records in the type of every closure which capabilities the closure captured. That work addresses effects and resources more than coeffects. In principle the same mechanism could cover some coeffects: if reading the locale or the clock required a capability, the capabilities captured by a closure would include a list of what it can read. I have not examined whether the current implementation supports this use.
+\paragraph{Effect systems and capabilities.} Section~\ref{sec:monads} argues that what a stored expression needs is a set of what it reads and does. Effect systems treat that set as primary. Koka~\cite{leijen2014} gives every function a type that includes a row of its effects, and the rows of two functions merge. Capture checking in Scala~3~\cite{boruchgruszecki2023} treats an effect as an action that code can perform only while it holds a capability, an ordinary value passed as an argument, and records in the type of every closure which capabilities the closure captured. That work addresses effects and resources more than coeffects, although its mechanism does not exclude them. A nominal capability for reading the clock should be expressible in the system as it stands: if the time could be obtained only through a value of a capability class, the capabilities captured by a closure would include a record of whether it can read the clock, and the same would hold for the locale. Because the implementation was designed mainly for effects, it may not be useful or convenient for this purpose, and I have not tested it. The questions that such a test would have to settle include whether a signature can state that two closures share one binding of a parameter, and whether a capability can carry a grade. The sketch of Section~\ref{sec:scala} uses context parameters alone.
 
 \paragraph{Incremental computation and build systems.} Section~\ref{sec:memo} relates stored results to adaptive functional programming~\cite{acar2002} and to build systems that verify input hashes before reusing a result~\cite{mokhov2018}. The recorded context of Section~\ref{sec:proposal} applies the same technique to inputs that those systems would call the toolchain.
+
+\paragraph{Plan exchange formats.} Substrait~\cite{substraitext}, a format in which engines exchange query plans, meets the same problem with different defenses. A function reference in a plan designates a typed signature in a named file of definitions, where a stored Iceberg expression designates a name that each evaluator resolves, and a behavior on which engines differ, such as the treatment of integer overflow, can be stated as an option that a consumer must honor or else reject the plan. These measures bind \ip{def}$(f)$ more firmly than a name does, and they are incomplete in the terms of this paper. A reference does not designate a revision of the definition, which is indicated only by the version of Substrait under which the plan was produced. A function without declarations is taken to be deterministic and independent of the session, and an omitted option leaves the behavior to the consumer, the reverse of rule \rulename{Default}. The design assumes a plan produced and consumed within one query, so that the two parties are contemporaries, which is the condition that stored expressions remove.
 
 \paragraph{Collation versioning.} PostgreSQL's recording of collation versions~\cite{pgaltercollation} is, to my knowledge, the closest deployed precedent for recorded context. It covers one kind of input, on one system, and warns without declining to use the affected index.
 
 \section{Limitations and Conclusion}
 \label{sec:limits}
 
-The argument has four limitations that a reader should weigh.
+The argument has five limitations that a reader should weigh.
 \begin{enumerate}[leftmargin=*]
   \item The proposal is not implemented, and this paper does not measure the cost of declined results. If environments in a typical deployment differ often, readers would decline often, and the performance cost could be large enough that operators disable the check.
   \item Of the four cases in Section~\ref{sec:failures}, two were reproduced, and one of those (Section~\ref{sec:float}) on a single platform only. The other two follow from documented behavior and were not executed against a shared table.
   \item The analysis is sound only if function declarations are accurate, and recorded identifiers are trusted in the same way. A consumer can compare identifiers but cannot verify that its environment behaves as an identifier claims.
   \item The list of hidden inputs is incomplete, and is expected to remain so. The proposal is designed to be safe under that condition, through rule~4, but a function that is declared to read less than it does defeats the design.
+  \item The notation is used descriptively. The property that relates the two judgments (Section~\ref{sec:composition}) is stated and not proved, the treatment of grades is by example, and the rules have not been checked against the full function library of any engine.
 \end{enumerate}
 
 Lisp implementers had a name for this problem by 1970, and type theorists have since developed means of stating its solution. PostgreSQL reached a practical version of the solution independently, after indexes were corrupted by a library upgrade. What is new is the setting: a file format in which the engines that evaluate an expression may first encounter it years after another engine stored it. The remedy in that setting is the one that has applied elsewhere, which is to enumerate the inputs that the code does not show and to state what each should be wherever the code is intended to run. For the script of Section~\ref{sec:sort}, that statement was \code{LC\_ALL=C}. For Iceberg, it is a small number of metadata fields and a rule that an undeclared function is assumed to read everything and do anything.
