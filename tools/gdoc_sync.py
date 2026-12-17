@@ -72,6 +72,8 @@ class Para:
         # it is one of that list's top-level items
         self.list_key = None
         self.top = False
+        # inside a Markdown block quote; in the doc, shaded as QUOTE_SHADE
+        self.quote = False
 
     @property
     def text(self):
@@ -93,6 +95,9 @@ class Table:
 
     def key(self):
         return "\x00TABLE\x00" + "|".join(c[0].text if c else "" for c in self.rows[0])
+
+    def paras(self):
+        return [p for row in self.rows for cell in row for p in cell]
 
     def row_key(self, r):
         return "|".join(" ".join(p.text for p in cell) for cell in self.rows[r])
@@ -152,6 +157,9 @@ def make_link_resolver(md_path, base):
     return resolve
 
 
+QUOTE_SHADE = {"red": 0.92, "green": 0.95, "blue": 1.0}
+
+
 def para_from_inlines(inls, kind="NORMAL_TEXT", bullet=None):
     p = Para(kind, bullet)
     inlines_to_chars(inls, PLAIN, p.chars)
@@ -163,6 +171,7 @@ def md_model(path):
         ["pandoc", "-f", "gfm", "-t", "json", path],
         capture_output=True, text=True, check=True).stdout)
     blocks = []   # top-level groups: each is (group_kind, [elements])
+    quoted = set()   # indexes into blocks of the groups that came from a block quote
 
     def list_items(items, ordered, level, out):
         for item in items:
@@ -191,7 +200,7 @@ def md_model(path):
                 raise SystemExit("unsupported block in table cell: %s" % b["t"])
         return ps or [Para()]
 
-    for b in ast["blocks"]:
+    def add_block(b):
         t, c = b["t"], b.get("c")
         if t == "Header":
             blocks.append(("heading", [para_from_inlines(c[2], "HEADING_%d" % c[0])]))
@@ -232,26 +241,36 @@ def md_model(path):
                     rows.append([cell_paras(cell[4]) for cell in r[1]])
             blocks.append(("table", [Table(rows)]))
         elif t == "BlockQuote":
-            # Block quotes (the proposal's TODO notes) become ordinary
-            # paragraphs; their bold lead-in carries the distinction.
+            # The importer renders a block quote as its contents, indented, which does
+            # not distinguish it enough from the text around it. The contents are
+            # modelled as ordinary blocks, marked so that the style phase shades them;
+            # indentation is not compared.
+            first = len(blocks)
             for sub in c:
-                if sub["t"] in ("Para", "Plain"):
-                    blocks.append(("para", [para_from_inlines(sub["c"])]))
-                else:
-                    raise SystemExit("unsupported block in block quote: %s" % sub["t"])
+                add_block(sub)
+            quoted.update(range(first, len(blocks)))
         elif t in ("HorizontalRule", "RawBlock"):
-            continue
+            return
         else:
             raise SystemExit("unsupported block %s" % t)
+
+    for b in ast["blocks"]:
+        add_block(b)
 
     # Separator paragraphs, as the importer places them.
     elems = []
     prev = None
-    for kind, els in blocks:
+    for k, (kind, els) in enumerate(blocks):
         if prev is not None and prev != "heading" and kind != "heading":
             # a tight list follows a lead-in paragraph ending in a colon directly
             if not (prev == "para" and kind == "list" and elems[-1].text.rstrip().endswith(":")):
-                elems.append(Para())
+                sep = Para()
+                sep.quote = k in quoted and (k - 1) in quoted
+                elems.append(sep)
+        if k in quoted:
+            for el in els:
+                for p in (el.paras() if isinstance(el, Table) else [el]):
+                    p.quote = True
         elems.extend(els)
         prev = kind
     return elems
@@ -283,8 +302,12 @@ def doc_link(link):
         return "#" + SLUG_BY_HEADING_ID.get(hid, "?" + hid)
     url = link.get("url")
     # A "#slug" URL is what the importer leaves for an in-document link; it goes nowhere
-    # in a Doc, so it must not compare equal to the Markdown's "#slug".
-    return "unresolved:" + url if url and url.startswith("#") else url
+    # in a Doc, so it must not compare equal to the Markdown's "#slug". When no heading
+    # has that slug (candidate text that links to a section of another document), there
+    # is nothing to resolve it to, and the URL is accepted as it stands.
+    if url and url.startswith("#") and url[1:] in HEADING_ID_BY_SLUG:
+        return "unresolved:" + url
+    return url
 
 
 def doc_style(ts, para_is_code):
@@ -318,6 +341,9 @@ def para_from_doc(pe, start, end, lists):
     para = Para(kind, bullet)
     para.start, para.end = start, end
     para.list_id = (p.get("bullet") or {}).get("listId")
+    # only the tool's own shade counts, so that other shading is never removed
+    rgb = (((ps.get("shading") or {}).get("backgroundColor") or {}).get("color") or {}).get("rgbColor")
+    para.quote = bool(rgb) and all(abs(rgb.get(k, 0) - v) < 0.01 for k, v in QUOTE_SHADE.items())
     for r in p["elements"]:
         if "textRun" not in r:
             # a chip, image, footnote reference: occupies indexes but has no text we model
@@ -686,6 +712,7 @@ def plan_style(pairs, plan):
                     flat.extend(zip(ocell, ncell))
     rebuilt, rebuild_reqs = plan_numbered_lists(flat, plan)
     para_reqs = []
+    quote_runs, quote_run, quote_count = [], None, 0
     for k, (o, n) in enumerate(flat):
         rng = {"startIndex": o.start, "endIndex": o.end, "tabId": tab}
         nk = "NORMAL_TEXT" if n.kind == "CODE" else n.kind
@@ -715,6 +742,19 @@ def plan_style(pairs, plan):
                     plan.notes.append("nested bullet not created for %r; set its level by hand" % n)
                 reqs.append({"createParagraphBullets": {"range": rng, "bulletPreset":
                     "NUMBERED_DECIMAL_ALPHA_ROMAN" if n.bullet[0] else "BULLET_DISC_CIRCLE_SQUARE"}})
+        # One request per run of consecutive paragraphs that need the same change. A
+        # range that spans a table applies to the paragraphs in its cells, so a whole
+        # block quote is one request.
+        want = n.quote if n.quote != o.quote else None
+        if want is None:
+            quote_run = None
+        elif quote_run and quote_run[0] == want:
+            quote_run[2] = o.end
+            quote_count += 1
+        else:
+            quote_run = [want, o.start, o.end]
+            quote_runs.append(quote_run)
+            quote_count += 1
         if reqs:
             para_reqs.extend(reqs)
             plan.notes.append("paragraph style %r" % n)
@@ -733,12 +773,19 @@ def plan_style(pairs, plan):
             s, e = o.idx[i], o.idx[j - 1] + u16(o.chars[j - 1][0])
             plan.add(s, [text_style_req(s, e, n.chars[i][1], tab)])
             i = j
-    if para_reqs:
+    quote_reqs = []
+    for want, st, en in quote_runs:
+        shade = {"backgroundColor": {"color": {"rgbColor": QUOTE_SHADE}}} if want else {}
+        quote_reqs.append({"updateParagraphStyle": {"range": {"startIndex": st, "endIndex": en, "tabId": tab},
+                                                    "paragraphStyle": {"shading": shade}, "fields": "shading"}})
+    if quote_reqs:
+        plan.notes.append("block quote shading on %d paragraph(s)" % quote_count)
+    if para_reqs or quote_reqs:
         # paragraph-level requests shift no indexes, so they can run first as one group
-        plan.groups.insert(0, (10 ** 12, coalesce(para_reqs)))
+        plan.groups.insert(0, (10 ** 12, coalesce(para_reqs) + quote_reqs))
     if rebuild_reqs:
         # also index-neutral, but order-sensitive within the group, so never coalesced
-        plan.groups.insert(1 if para_reqs else 0, (10 ** 12, rebuild_reqs))
+        plan.groups.insert(1 if (para_reqs or quote_reqs) else 0, (10 ** 12, rebuild_reqs))
 
 
 def plan_numbered_lists(flat, plan):

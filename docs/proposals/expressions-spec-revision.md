@@ -700,6 +700,32 @@ The last sentence of the first addition matters for older writers. A writer that
 
 The text depends on the expressions specification for the parameter names and for the form of a recorded context. If the materialized view draft is adopted first, which is likely given that the pull request is approved and a vote on it was called on November 16, the two optional fields can be added afterwards without invalidating stored metadata, since their absence is defined to state nothing.
 
+## Related work in other table formats
+
+Other table formats store expressions, and their specifications and open proposals were read on December 16, 2026 for comparison. Two of the proposals bear directly on this draft.
+
+| Format and feature | Status | Stored form | Treatment of evaluation context |
+|---|---|---|---|
+| Delta Lake: generated columns, `CHECK` constraints, column defaults ([protocol](https://github.com/delta-io/delta/blob/cae6a9e54cb02c63e2d8492a3b4e10bfe27ce145/PROTOCOL.md)) | Adopted | SQL text ("SHOULD be parsed as a SQL expression"); a dialect is not designated | Not addressed. Determinism is checked by the Spark implementation and is not a protocol requirement |
+| Delta Lake: collated strings ([RFC](https://github.com/delta-io/delta/blob/master/protocol_rfcs/collated-string-type.md), [#2894](https://github.com/delta-io/delta/issues/2894)) | Proposed | Statistics in `statsWithCollation`, keyed by `Provider.Name.Version`, for example `ICU.en_US.72` | Recorded with each statistic: "Statistics are annotated with versioned collations to guarantee correctness." The schema carries the collation without a version |
+| Delta Lake: expression statistics ([#8247](https://github.com/delta-io/delta/issues/8247)) | Proposed | An apply expression "in the JSON serialization of Iceberg's expressions spec" | Bound: "Every input that changes the results, such as a Unicode version or a time zone, is fixed by the function name or given as a literal argument" |
+| Paimon: generated columns ([schema spec](https://paimon.apache.org/docs/master/concepts/spec/schema/)) | Adopted | SQL text over a closed list of functions, evaluated by Paimon's own transforms | Prohibited: types whose results "can depend on a writer's default time zone" are rejected, and readers "must not assume that the expression is an invariant or infer partition filters from it" |
+| Hudi: expression index ([SQL DDL](https://hudi.apache.org/docs/sql_ddl)) | Adopted | A function name and a map of options; "a valid Spark SQL function" | Not addressed. `from_unixtime` and `hour` are permitted, and the definition does not have a time zone field |
+| DuckLake: defaults, views, macros, sort expressions ([specification](https://ducklake.select/docs/stable/specification/tables/overview)) | Adopted | SQL text with a `dialect` field | The dialect is recorded. A dialect version, a time zone and a locale are not |
+
+The treatments are of four kinds: silence, prohibition, binding and recording. The last three correspond to parts of this draft. Prohibition is the rule for a use that admits only expressions with an empty requirement. Binding is the `bind` expression of Section 3 with every parameter given a value. Recording is the recorded context, adopted for one parameter.
+
+**The Delta proposal for collated strings is a second instance of a recorded context.** Like `collation-value` in Iceberg's #16972, it places the version beside the stored result and not in the schema, and it requires equality of versions before a reader relies on the result ("It should also not use the statistics from `ICU.en_US.69` because the collation version number does not match"). Two formats have therefore arrived at the structure that Section 3 generalizes.
+
+**The Delta proposal for expression statistics depends on the specification that this draft revises, and takes the other approach to context.** It serializes expressions with Iceberg's grammar, and requires that a function name "identify exactly one behavior across all implementations", so that a Unicode version becomes an argument, as in `example_engine.upper(name, '15.1')`. Compared with this draft:
+
+1. The two agree on function identity. The Delta rule that a reader "uses an entry only if it evaluates the predicate's function with the behavior that the entry's registration identifies" is the rule of Section 1 on resolved definitions, stated for a name that is assumed to have one definition.
+2. Binding every input suits statistics, where the definer intends one value for all evaluations. It cannot express an input that belongs to the evaluator, such as the clock of a `write-default`, and the Delta proposal does not need to, because it covers statistics only.
+3. Binding in the function name moves the context into the catalog of functions: each Unicode version or time zone database release is a distinct name or argument, and a result writer that cannot evaluate under the bound value cannot contribute a result. A recorded context lets each result writer compute under the value that it has, at the cost of results that some readers decline.
+4. A revision of Iceberg's expression grammar that adds a `bind` node changes a serialization on which another format's proposal relies. An implementation of the Delta proposal that does not recognize `bind` fails to parse, which is the behavior that Section 1 requires.
+
+Reports against Delta implementations show two of the failures that motivate this draft. In [delta-rs #4992](https://github.com/delta-io/delta-rs/issues/4992), a row is committed under `CHECK (n / 2 = 3)` that Spark refuses, because the two implementations evaluate the division differently, and a maintainer notes that the "protocol doesn't define which sql dialect needs to be followed". In [delta #2343](https://github.com/delta-io/delta/issues/2343), a table partitioned by a date generated from a timestamp returns incorrect results when it is written under one session time zone and read under another; the report was closed without a correction.
+
 ## Changes required in other specifications
 
 The candidate text obliges other specifications to document several behaviors, and it has little effect until they do.
