@@ -56,8 +56,28 @@ lazy val commitHistories = project
     run / fork := true
   )
 
+// The Scala 3 listings of docs/proposals/stored-expressions-paper.tex, kept compiling: requirements as context
+// parameters, and the ZIO and cats-effect encodings. Depends on no other module here. Not published.
+lazy val expressionSketch = project
+  .in(file("expression-sketch"))
+  .settings(
+    name := "expression-sketch",
+    scalaVersion := "3.7.3",
+    // -Xlint is a Scala 2 option. Under -Yexplicit-nulls a reference type excludes null, so "A | Null" marks the
+    // null effect (NullEffect.scala). -experimental admits the capture checking import of NullCapability.scala.
+    scalacOptions := Seq("-deprecation", "-feature", "-release:21", "-Yexplicit-nulls", "-experimental"),
+    publish / skip := true,
+    libraryDependencies ++= Seq(
+      "dev.zio" %% "zio" % "2.1.21",
+      "org.typelevel" %% "cats-effect" % "3.6.3",
+      "org.typelevel" %% "cats-mtl" % "1.5.0",
+      // NullCapabilitySuite runs the whole compiler, since capture checking follows the phase that munit observes.
+      "org.scala-lang" %% "scala3-compiler" % scalaVersion.value % Test
+    )
+  )
+
 lazy val root = rootProject
-  .aggregate(puffinSpi, blobTypes, simulator, commitHistories)
+  .aggregate(puffinSpi, blobTypes, simulator, commitHistories, expressionSketch)
   .settings(
     name := "progressive-indexing",
     publish / skip := true

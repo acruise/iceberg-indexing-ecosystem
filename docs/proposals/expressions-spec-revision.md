@@ -30,7 +30,7 @@ The argument for the revision is in the [analysis note](expression-analysis.md),
 The following was checked against the repository on December 15, 2026.
 
 - **The expressions specification is not versioned with the table format.** It is a separate document, added in June 2026 by [#16652](https://github.com/apache/iceberg/pull/16652), without a format version of its own. Version 4 of the table specification depends on it for three features: `write-default` value expressions, `check` constraints and `expr-value` stats-only fields. A revision adopted before version 4 is finalized therefore applies to every stored expression that will exist, and one adopted afterwards has to treat expressions already stored as having an unknown context.
-- **One open pull request changes the document.** [#16972](https://github.com/apache/iceberg/pull/16972), which adds collations for string types, appends `min_code_point` and `max_code_point` to Appendix A. The candidate text below does not conflict with it.
+- **One open pull request changes the document.** [#16972](https://github.com/apache/iceberg/pull/16972), which adds collations for string types, appends `min_code_point` and `max_code_point` to its Appendix A. The candidate text below does not conflict with it.
 - **#16972 is a precedent for step 3.** Its `collation-value` stats-only field records the collation version under which bounds were produced, and it permits a reader to use the bounds "only when their collation is the field's collation and their version is the reader's version", or when both versions order the file's code points in the same way. This is a recorded context and a reliance rule for one parameter, written for one feature. The candidate text generalizes the pattern, and open question 4 asks whether `collation-value` should be restated in its terms.
 - **Two open pull requests implement the current document.** [#18629](https://github.com/apache/iceberg/pull/18629) (a draft) and [#17343](https://github.com/apache/iceberg/pull/17343) update the Java expression classes. Neither changes a file under `format/`, as far as their file lists show, and both would need to add the new node and the refusal check if this revision were adopted.
 
@@ -364,7 +364,7 @@ The current expressions specification separates predicates from value expression
 
 The current rule is then the case in which every function is assumed to have the `null` effect. Under the derived rule, `is_empty(str_col)` is a predicate when `str_col` is a required field and `is_empty` is declared without the `null` effect, and `coalesce(is_empty(str_col), false)` is a predicate for an optional field. A function with unknown properties still has to be wrapped as `f(x) = true`, exactly as at present, so an expression that is valid under the current expressions specification remains valid.
 
-The candidate text does not make this change. It would remove a production from the grammar of Appendix B and the `EXPR | PREDICATE` alternation in function arguments, and it would make the validity of a predicate depend on declared properties and on whether a field is required, so that a schema change from required to optional could invalidate a stored predicate. Open question 8 asks whether the simplification is worth that dependency.
+The candidate text does not make this change. It would remove a production from the grammar in Appendix B of the expressions specification and the `EXPR | PREDICATE` alternation in function arguments, and it would make the validity of a predicate depend on declared properties and on whether a field is required, so that a schema change from required to optional could invalidate a stored predicate. Open question 8 asks whether the simplification is worth that dependency.
 
 ### 3. Binding and recording (step 3)
 
@@ -481,9 +481,9 @@ Compaction is the operation most likely to move a stored result away from the co
 
 The rule on constraints is a decision, and the cautious one. A row that satisfied a `check` constraint when it was written can violate the same constraint when evaluated under another context, and a compaction that failed for that reason would make a maintenance operation depend on the context of whichever engine performs it. Whether such a row should be reported is a question for the table specification.
 
-### 4. Appendix A: properties of Iceberg functions
+### 4. Expressions specification, Appendix A: properties of Iceberg functions
 
-*Location: Appendix A, after the definition of `if_else` and after each table.*
+*Location: Appendix A of the expressions specification, after the definition of `if_else` and after each table.*
 
 > `if_else` does not read context parameters and does not have effects of its own. Implementations must not evaluate the argument that is not selected if that argument has the `error`, `state` or `write` effect, so on each row only the effects of `condition` and of the selected argument can occur.
 >
@@ -497,9 +497,9 @@ If #16972 is merged, `min_code_point` and `max_code_point` take the same sentenc
 
 The current expressions specification does not define any function in `sql_functions`. Under the candidate text every such function has unknown properties, which excludes all of them from any use that restricts what an expression may read. The revision is therefore of limited practical use until some `sql_functions` are given definitions and properties. A first list would need the null-handling functions (`coalesce`, which discharges `null` in every argument but its last), a counterpart for failures (`try`, which discharges `error` and has the `null` effect), the arithmetic operators (with the result type of integer division fixed, since Trino and Spark differ on it), and the string functions under a stated Unicode version.
 
-### 5. Appendix B: serialization
+### 5. Expressions specification, Appendix B: serialization
 
-*Location: Appendix B, "Value expressions" and "Predicates".*
+*Location: Appendix B of the expressions specification, "Value expressions" and "Predicates".*
 
 > ```
 > EXPR: LITERAL | REFERENCE | APPLY | BIND
@@ -534,9 +534,9 @@ The current expressions specification does not define any function in `sql_funct
 
 An implementation written against the current expressions specification, without this revision, fails to parse an expression that contains a `bind` node, which is the behavior that step 1 requires of it. The wrapper form was chosen over a `context` field on `APPLY` for that reason: an unrecognized field on a known node type is more likely to be ignored than an unrecognized node type.
 
-### 6. Appendix C: context parameters
+### 6. Expressions specification, Appendix C (new): context parameters
 
-*Location: a new appendix.*
+*Location: a new appendix of the expressions specification.*
 
 > ## Appendix C: Context parameters
 >
@@ -645,9 +645,9 @@ The draft adds materialized views to `format/view-spec.md`. A separate [review n
 
 A view's query is SQL text in an engine's dialect, which the Iceberg specifications do not parse. The rules of Section 2 therefore cannot be applied to it by a reader, and what the query reads has to be declared by the engine that created the view version, which did parse it. The draft does not provide a place for such a declaration at present, and its own text shows why one is needed:
 
-- **The running example reads the evaluation context.** Appendices A and B define `event_agg_mv` as `SELECT COUNT(1), CAST(event_ts AS DATE) FROM events GROUP BY 2`. If `event_ts` is a `timestamptz`, the cast reads the session time zone and the release of the time zone database. Two engines in different zones assign some events to different dates, and under the second example criterion of Appendix B ("fresh if dependencies are unchanged") each judges the other's storage table fresh.
+- **The running example reads the evaluation context.** Appendices A and B of the draft define `event_agg_mv` as `SELECT COUNT(1), CAST(event_ts AS DATE) FROM events GROUP BY 2`. If `event_ts` is a `timestamptz`, the cast reads the session time zone and the release of the time zone database. Two engines in different zones assign some events to different dates, and under the second example criterion of the draft's Appendix B ("fresh if dependencies are unchanged") each judges the other's storage table fresh.
 - **The refresh state records sources only.** Its fields are `refresh-start-timestamp-ms`, `view-version-id` and `source-states`. A query over `now()` or `current_date` has an input that none of these captures, and the second example criterion judges such a view fresh for as long as its sources do not change.
-- **Freshness is left to each engine.** "Each engine decides when it can read a materialized view's storage table instead of evaluating the view query." That position is coherent, and the candidate text keeps it: the additions are optional fields and conditions on the examples in Appendix B, and they do not define freshness. The `functions` part of a recorded context also gives a refresh a place to record the definition versions of the UDFs that the view query called, which the source states do not cover.
+- **Freshness is left to each engine.** "Each engine decides when it can read a materialized view's storage table instead of evaluating the view query." That position is coherent, and the candidate text keeps it: the additions are optional fields and conditions on the examples in the draft's Appendix B, and they do not define freshness. The `functions` part of a recorded context also gives a refresh a place to record the definition versions of the UDFs that the view query called, which the source states do not cover.
 
 *Location: "Versions", field table of the view version.*
 
@@ -690,7 +690,7 @@ A view's query is SQL text in an engine's dialect, which the Iceberg specificati
 >                "functions": [ ] } }
 > ```
 
-*Location: Appendix B, Example 2, after the freshness criteria.*
+*Location: Appendix B of the materialized view draft, Example 2, after the freshness criteria.*
 
 > These criteria apply only to a view version whose `context-dependencies` is present. For such a view, an MV is fresh only if, in addition, every parameter in the recorded `context` other than `current-time` has the same value in the reader's context, and, if the view reads `current-time` with a granularity, the present falls in the same interval of that granularity as `refresh-start-timestamp-ms`. A view that reads `current-time` without a granularity, or reads `entropy`, is never fresh under these criteria. A reader applies these criteria to a view version without `context-dependencies` only after analyzing the view query itself.
 >
