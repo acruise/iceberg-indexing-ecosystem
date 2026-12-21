@@ -16,7 +16,19 @@ import scala.compiletime.ops.int.{>=, Min}
 
 // Effects, as labels in a row. Tz, Tzdb[V] and java.time.Clock serve as the labels of requirements.
 final class MayBeNull
-final class MayFail
+
+// An effect with a parameter: failure, indexed by its kind. The label is covariant, so that in SetRows the union
+// MayFail[InvalidCast] | MayFail[DivideByZero] conforms to MayFail[InvalidCast | DivideByZero] by the rules of
+// the language, as the grades of ClockAt merge in an intersection.
+final class MayFail[+E]
+final class InvalidCast
+final class DivideByZero
+
+// The kind as a value, by which a discharge in either row encoding is told what to remove.
+final class Kind[K]
+object Kind:
+  val invalidCast: Kind[InvalidCast] = Kind()
+  val divideByZero: Kind[DivideByZero] = Kind()
 
 // A graded requirement: a read of the clock truncated to some granularity. An expression that reads the clock by
 // the day has the same value all day, so a stored result of it may be reused for longer than one that reads the
@@ -82,7 +94,12 @@ object TupleRows:
   def reusableFor[R <: Tuple, E <: Tuple, A, N <: Int & Singleton](e: Expr[R, E, A], seconds: N)(
       using (Granularity[R] >= N) =:= true): Expr[R, E, A] = e
 
-  def parse[R <: Tuple, E <: Tuple](s: Expr[R, E, String]): Expr[R, Union[E, One[MayFail]], Instant] = Expr()
+  def parse[R <: Tuple, E <: Tuple](s: Expr[R, E, String])
+      : Expr[R, Union[E, One[MayFail[InvalidCast]]], Instant] = Expr()
+
+  // try_cast: the same conversion with null in place of failure. It is an operator with a different effect of
+  // its own, and not a removal: a failure that its argument already has stays in the row.
+  def tryCast[R <: Tuple, E <: Tuple](s: Expr[R, E, String]): Expr[R, Union[E, One[MayBeNull]], Instant] = Expr()
 
   def castDate[R <: Tuple, E <: Tuple, V <: Rel](ts: Expr[R, E, Instant], release: V)
       : Expr[Union[R, (Tz, Tzdb[V])], E, LocalDate] = Expr()
@@ -93,6 +110,14 @@ object TupleRows:
   // Discharge: null is removed from the effects of the first argument and not from those of the last.
   def coalesce[R1 <: Tuple, R2 <: Tuple, E1 <: Tuple, E2 <: Tuple, A](first: Expr[R1, E1, A], last: Expr[R2, E2, A])
       : Expr[Union[R1, R2], Union[Remove[E1, MayBeNull], E2], A] = Expr()
+
+  // The discharges of a failure of a stated kind, as the handlers of the capful library have them: with a default, and with null.
+  def getOrElse[K, R1 <: Tuple, R2 <: Tuple, E1 <: Tuple, E2 <: Tuple, A](kind: Kind[K])(
+      body: Expr[R1, E1, A], default: Expr[R2, E2, A])
+      : Expr[Union[R1, R2], Union[Remove[E1, MayFail[K]], E2], A] = Expr()
+
+  def orNull[K, R <: Tuple, E <: Tuple, A](kind: Kind[K])(body: Expr[R, E, A])
+      : Expr[R, Union[Remove[E, MayFail[K]], One[MayBeNull]], A] = Expr()
 
   // Bind: the zone is supplied and leaves the requirement.
   def bindTz[R <: Tuple, E <: Tuple, A](e: Expr[R, E, A], tz: Tz): Expr[Remove[R, Tz], E, A] = Expr()
@@ -115,12 +140,24 @@ object SetRows:
   // clock of grade G is supplied, which holds only if it reads the clock no more finely than G.
   def reusableFor[G, R, E, A](e: Expr[ClockAt[G] & R, E, A], grade: Grade[G]): Expr[ClockAt[G] & R, E, A] = e
 
-  def parse[R, E](s: Expr[R, E, String]): Expr[R, E | MayFail, Instant] = Expr()
+  def parse[R, E](s: Expr[R, E, String]): Expr[R, E | MayFail[InvalidCast], Instant] = Expr()
+
+  // try_cast, as in TupleRows: null in place of the conversion's own failure, and the argument's effects kept.
+  def tryCast[R, E](s: Expr[R, E, String]): Expr[R, E | MayBeNull, Instant] = Expr()
 
   def castDate[R, E, V <: Rel](ts: Expr[R, E, Instant], release: V): Expr[R & Tz & Tzdb[V], E, LocalDate] = Expr()
 
   def nullIf[R1, R2, E1, E2, A](a: Expr[R1, E1, A], b: Expr[R2, E2, A]): Expr[R1 & R2, E1 | E2 | MayBeNull, A] =
     Expr()
+
+  // The discharges of a failure, as in the capful library, stated as patterns in the manner of coalesce
+  // below. The kind is an argument in a parameter list of its own, which fixes K before the compiler solves for
+  // E1; with K left to inference the compiler does not choose the row without the label. A version of orElse is
+  // not needed, since the result of getOrElse keeps the effects of its default.
+  def getOrElse[K, R1, R2, E1, E2, A](kind: Kind[K])(body: Expr[R1, E1 | MayFail[K], A], default: Expr[R2, E2, A])
+      : Expr[R1 & R2, E1 | E2, A] = Expr()
+
+  def orNull[K, R, E, A](kind: Kind[K])(body: Expr[R, E | MayFail[K], A]): Expr[R, E | MayBeNull, A] = Expr()
 
   // Discharge and bind are stated as patterns, "E1 | MayBeNull" and "R & Tz", and the compiler solves for the rest.
   def coalesce[R1, R2, E1, E2, A](first: Expr[R1, E1 | MayBeNull, A], last: Expr[R2, E2, A])

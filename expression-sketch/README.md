@@ -2,7 +2,7 @@
 
 This module holds the Scala 3 listings of the [stored expressions paper](../docs/proposals/stored-expressions-paper.pdf), kept compiling, together with several further encodings of the same scheme that the paper does not print. Its purpose is to find out how much of the paper's judgment (the type of an expression, with the context parameters that it reads and the effects that it has) a general-purpose compiler can track as of Scala 3.7.3, and what each way of tracking it costs. The module does not depend on any other module of this repository and is not published.
 
-Every statement below about what the compiler accepts, rejects, infers or prints is checked by a test in this module unless it is marked as not exercised. `sbt expressionSketch/testFull` runs the tests; the build needs Java 21.
+Every statement below about what the compiler accepts, rejects, infers or prints is checked by a test in this module unless it is marked as not exercised. The statements of the section on [capabilities](#capabilities) are the exception, since their tests moved with the code to the capful library. `sbt expressionSketch/testFull` runs the tests; the build needs Java 21.
 
 ## Contents
 
@@ -10,24 +10,20 @@ Every statement below about what the compiler accepts, rejects, infers or prints
 |---|---|---|
 | `ContextParameters.scala` | Requirements as context parameters: the zone at the level of terms, the time zone database release at the level of types | Figure "Requirements as context parameters" |
 | `Encodings.scala` | One function in ZIO and in two styles of cats-effect (transformers, tagless final) | Figure "One function … in three encodings" |
-| `NullEffect.scala` | The null effect as a union type, `A \| Null`, with `coalesce` discharging it | No |
-| `NullCapability.scala` | The null effect as a capability that `coalesce` supplies, checked by capture checking | No |
 | `Rows.scala` | Expressions as values of `Expr[R, E, A]`, with the rows `R` and `E` inferred, in two encodings | No |
 
-The module is compiled with `-Yexplicit-nulls`, under which a reference type excludes `null`, and with `-experimental`, which a release compiler requires before it admits the capture checking import.
+The module is compiled with `-Yexplicit-nulls`, under which a reference type excludes `null`. An encoding by capabilities, which was first written here, is now the library [capful](https://github.com/acruise/capful); the section on [capabilities](#capabilities) summarizes it.
 
-## Four ways to carry a requirement or an effect
+## Two ways to carry a requirement or an effect
 
-The files use four mechanisms, and they differ chiefly in who computes the requirement of a caller from those of its callees.
+The files use two mechanisms, and they differ chiefly in who computes the requirement of a caller from those of its callees.
 
 | Mechanism | What carries the row | Accumulation | Discharge or binding |
 |---|---|---|---|
 | Context parameters | The `using` clause of each definition | Written by hand at every level | A local `given` |
-| Union type for null | The result type | Inferred, for null only | `coalesce`, by its result type |
-| Capability | The `using` clause, for effects as well | Written by hand for a function's own effect; a function that only propagates does not declare it | `coalesce` supplies the capability |
 | Row parameters of a wrapper | The type parameters of `Expr[R, E, A]` | Inferred | Stated in an operator's signature |
 
-The first three keep an expression as an ordinary Scala function. The fourth makes it a value, and that is what allows inference: the signature of each operator states how the rows of its result derive from those of its arguments, and the compiler computes the rows of every expression built from the operators. The wrapper does not have `flatMap`, since an expression of the paper's kind does not sequence one evaluation after another; it is a typed syntax tree, not the monadic style of `Encodings.scala`.
+The first keeps an expression as an ordinary Scala function. The second makes it a value, and that is what allows inference: the signature of each operator states how the rows of its result derive from those of its arguments, and the compiler computes the rows of every expression built from the operators. The wrapper does not have `flatMap`, since an expression of the paper's kind does not sequence one evaluation after another; it is a typed syntax tree, not the monadic style of `Encodings.scala`.
 
 ## The two row encodings
 
@@ -52,7 +48,7 @@ Each row of the table is discussed below.
 
 ### Removal
 
-`TupleRows` removes a label by a rule: `Remove[E, MayBeNull]` is defined for every row. `SetRows` states the shape of the argument, an effect row of the form `E1 | MayBeNull`, and relies on the compiler to choose `E1`. In every case tried the compiler chose the row without the label, including a row with two effects and a requirement row from which only the zone was to be removed. The choice is not guaranteed by the signature, though: taking `E1` to be the whole row also satisfies it. That solution is conservative, since it keeps an effect that could have been dropped and never drops one that is present, so a failure of inference would cost precision but would not be unsound.
+`TupleRows` removes a label by a rule: `Remove[E, MayBeNull]` is defined for every row. `SetRows` states the shape of the argument, an effect row of the form `E1 | MayBeNull`, and relies on the compiler to choose `E1`. In every case tried with an unparameterized label the compiler chose the row without the label, including a row with two effects and a requirement row from which only the zone was to be removed; the section on [an effect with a parameter](#an-effect-with-a-parameter) records a case in which it did not. The choice is not guaranteed by the signature, though: taking `E1` to be the whole row also satisfies it. That solution is conservative, since it keeps an effect that could have been dropped and never drops one that is present, so a failure of inference would cost precision but would not be unsound.
 
 Both encodings accept the discharge of an effect that is absent and the binding of a parameter that is not read.
 
@@ -74,7 +70,7 @@ Suppose that British Columbia, having adopted a fixed offset in one release, ret
 
 ### Labels defined by users
 
-Whether a user of the library, as distinct from its author or the compiler's, can add a label is treated here as a requirement, not a convenience. A mechanism that tracks a fixed vocabulary of effects and context parameters serves the functions that its designers foresaw, but a stored expression may call functions defined by engines and by users, whose inputs are outside any vocabulary fixed in advance. Scala's collections library is the precedent for meeting such a requirement. It is written in Scala with the features available to any library, so that a user could write an equivalent one, and its ergonomics at the point of use are nonetheless those of a built-in facility. The mechanisms of this module differ on the point. Explicit nulls, on which `NullEffect.scala` depends, is the closed extreme: the compiler tracks one effect, and a user cannot add a second by the same means. A capability is the open one, since any class can be declared a capability and any function can supply it.
+Whether a user of the library, as distinct from its author or the compiler's, can add a label is treated here as a requirement, not a convenience. A mechanism that tracks a fixed vocabulary of effects and context parameters serves the functions that its designers foresaw, but a stored expression may call functions defined by engines and by users, whose inputs are outside any vocabulary fixed in advance. Scala's collections library is the precedent for meeting such a requirement. It is written in Scala with the features available to any library, so that a user could write an equivalent one, and its ergonomics at the point of use are nonetheless those of a built-in facility. The mechanisms differ on the point. Explicit nulls, on which `NullEffect.scala` depends, is the closed extreme: the compiler tracks one effect, and a user cannot add a second by the same means. A capability, as the [capful](https://github.com/acruise/capful) library uses one, is the open extreme, since any class can be declared a capability and any function can supply it.
 
 The two row encodings lie between.
 
@@ -82,7 +78,7 @@ The two row encodings lie between.
 - A graded label is open in `SetRows` for a fixed lattice: the user declares the grades as subtypes and a requirement that is covariant in them, as `ClockAt` is declared, and the machinery is not touched.
 - A graded label is closed in `TupleRows`. The rule for `ClockEvery` is a case of `Union` itself, so a second graded label means a change to the library. Dispatch from `Union` to a rule that the label carries was not attempted.
 
-In neither encoding can a user define how a new effect is discharged except by writing an operator with the right signature, which the compiler does not check against any meaning of the effect. `NullCapability.scala` is closer to a discharge that the compiler understands: the handler creates the capability, and capture checking confines it.
+In neither encoding can a user define how a new effect is discharged except by writing an operator with the right signature, which the compiler does not check against any meaning of the effect. The `coalesce` of [capful](https://github.com/acruise/capful) is closer to a discharge that the compiler understands: the handler creates the capability, and capture checking confines it.
 
 ### Diagnostics
 
@@ -92,15 +88,27 @@ Where the reader's check on a grade fails, `SetRows` reports that it found `Grad
 
 A tuple row is a type that has values: a value of type `(Clock, Tz, Tzdb["2026b"])` is the context that an evaluator would supply, and it is also the value that a result writer would record. An intersection of unrelated final classes does not have values, so an evaluator over `SetRows` would need a separate structure indexed by type, as ZIO's environment is. `Expr` is a phantom in both encodings and cannot be evaluated, so this difference was not exercised.
 
-## Capture sets
+## An effect with a parameter
 
-`CaptureSetSuite` records a fifth mechanism, which the compiler already provides under capture checking. If a context parameter is made a capability, the compiler infers for each closure the set of capabilities that it uses, and the set accumulates through calls: a closure that reads the clock and calls a closure that reads the zone has both in its capture set, and it is rejected where it is declared to use the clock alone. A value that the closure has produced does not carry the set. This is inference of the paper's rule for application, for expressions written as ordinary closures, without a wrapper and without a declaration at each level.
+Failure is the module's example of an effect that takes a parameter, which is the kind of the failure. `Rows.scala` declares the label `MayFail[+E]` with the kinds `InvalidCast` and `DivideByZero`, and `parse` has `MayFail[InvalidCast]` in its row.
 
-The correspondence stops in three places.
+The discharge is modeled on SQL's `try_cast`, which has two properties that a row has to express. It exchanges one effect for another, since a failed conversion yields null: `tryCast` has `MayBeNull` in its row where `parse` has `MayFail[InvalidCast]`, and `coalesce` can then discharge it. It also covers the conversion and does not cover its argument, so `tryCast` keeps the effects of its argument and is an operator whose own effect differs from that of `parse`, where `coalesce` is a removal from the row of its first argument.
 
-1. A capture set holds references to particular capabilities, not types, so a grade or a release cannot be recorded in it.
-2. A capability created inside an expression, which would be the counterpart of a binding, is not removed from the capture set. The set records an unnamed capability in its place.
-3. Effects appear in a capture set only when they are encoded as capabilities, as `NullCapability.scala` encodes null.
+`Rows.scala` has `getOrElse` and `orNull` in both encodings, and the kind is passed to each as a value, `Kind.invalidCast`, in a parameter list of its own. Three results concern the parameter.
+
+1. In `SetRows` the discharge is the pattern `E1 | MayFail[K]`. With the kind passed as a value, the compiler infers the row without the label, and a discharge of `DivideByZero` leaves `MayFail[InvalidCast]` in the row.
+2. With `K` left to inference, the same pattern does not remove the failure when the result is not declared, because the compiler takes `E1` to be the whole row. This is the conservative solution that the section on [removal](#removal) describes as possible for `coalesce` and did not observe there. When the result is declared, the compiler takes `K` to be `Any`, and a failure of every kind is removed.
+3. In `TupleRows` a discharge of the kind that is present reduces, but a discharge of another kind does not. The label is covariant, so `MayFail[InvalidCast]` and `MayFail[DivideByZero]` have `MayFail[Nothing]` in common, and `Remove` stops at a case that it can neither match nor show to be disjoint. The covariance that merges kinds in `SetRows` therefore prevents selective removal in `TupleRows`.
+
+## Capabilities
+
+A further encoding was developed in this module and has since been moved to a library of its own, [capful](https://github.com/acruise/capful). In it an expression is an ordinary Scala term, what the expression reads from its context is a capability, and each effect is a capability that a handler supplies. The compiler's capture checking, which is experimental as of Scala 3.7.3, infers the set of capabilities that a closure reads and checks both sets, so the type `(CanBeNull, CanFail[DivideByZero]) ?->{tz, clock} Int` states that an expression may be null, may fail by division, and reads the zone and the clock. The library also holds the experiments with annotations at a binding, the capability counterparts of `tryCast`, `getOrElse` and `orNull`, and the records whose fields are read as capabilities. The paper reports the encoding in its section "Capabilities and Capture Checking", and the figure of that section is kept compiling by the library's `PaperFigureSuite`, not by this module.
+
+Three of its results bear on the comparison in this document, and the library's tests and its [notes on the experiments](https://github.com/acruise/capful/blob/main/docs/experiments.md) record them in full.
+
+- Capture checking infers a set of requirements for plain closures, which neither row encoding achieves without a wrapper, and a function that only propagates an effect is declared without reference to the effect.
+- A discharge is a library function that creates the capability, and capture checking confines the capability to it. This is closer to a discharge that the compiler understands than an operator of `Rows.scala`, whose signature is trusted.
+- A capture set refers to variables and cannot refer to types, so a grade is not recorded in it, and an evaluated result does not carry the set under which it was computed. The rows of this module are types, and `Stored[A, V]` records a release on a result.
 
 ## Assessment
 
@@ -108,7 +116,7 @@ For the surface on which expressions are written and their rows read, `SetRows` 
 
 `TupleRows` is the better model of what the mechanism has to compute. Each of its match types is a rule that the paper states, union and removal among them, and its rows are types of which a recorded context could be a value.
 
-Capture sets show that the compiler can infer a set of requirements for plain functions, which neither encoding achieves without a wrapper.
+Capture sets, as [capful](https://github.com/acruise/capful) uses them, show that the compiler can infer a set of requirements for plain functions, which neither encoding achieves without a wrapper.
 
 These results indicate where help from a compiler would remove the most cost. Each item is stated in the form that the requirement of the section on labels defined by users allows: the compiler provides a general operation on rows, and the labels are declared in libraries, with their combining rules and their discharges. A feature that built particular effects or particular context parameters into the compiler would fail that requirement however well it handled them. In rough order:
 
@@ -121,7 +129,6 @@ These results indicate where help from a compiler would remove the most cost. Ea
 ## Limits
 
 - `Expr` is a phantom in both encodings. The module shows what the types can track but does not show evaluation or the recording of a context.
-- Only the null effect is encoded outside `Rows.scala`, and `MayFail` is a label there without a discharge.
+- Effects are encoded only in `Rows.scala`, since context parameters do not express them. Within `Rows.scala`, `DivideByZero` is a kind that none of its operators has, so a row with failures of two kinds was not constructed.
 - The comparison of releases is by equality of types throughout.
-- Capture checking is experimental as of Scala 3.7.3, and its rules and its messages may change between releases.
 - A check in the type system of one compilation does not connect a writer to a reader compiled separately, which the paper discusses under the limits of its own sketch.

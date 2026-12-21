@@ -11,12 +11,12 @@ class RowsSuite extends munit.FunSuite:
   test("tuple rows: requirements and effects accumulate through nested operators"):
     import TupleRows.*
     val e = castDate(nullIf(now, parse(field[String])), "2026b")
-    val _: Expr[(Clock, Tz, Tzdb["2026b"]), (MayFail, MayBeNull), LocalDate] = e
+    val _: Expr[(Clock, Tz, Tzdb["2026b"]), (MayFail[InvalidCast], MayBeNull), LocalDate] = e
 
   test("tuple rows: coalesce removes null from the first argument's effects and keeps the rest"):
     import TupleRows.*
     val e = coalesce(nullIf(now, parse(field[String])), now)
-    val _: Expr[One[Clock], One[MayFail], Instant] = e
+    val _: Expr[One[Clock], One[MayFail[InvalidCast]], Instant] = e
 
   test("tuple rows: coalesce keeps null when its last argument has it"):
     import TupleRows.*
@@ -80,17 +80,36 @@ class RowsSuite extends munit.FunSuite:
     val errors = compileErrors("""TupleRows.reusableFor(hourly, 86400)""")
     assert(errors.contains("Cannot prove that"), errors)
 
+  test("tuple rows: tryCast has null in place of the failure, and coalesce then leaves no effect"):
+    import TupleRows.*
+    val _: Expr[None, One[MayBeNull], Instant] = tryCast(field[String])
+    val _: Expr[One[Clock], None, Instant] = coalesce(tryCast(field[String]), now)
+
+  test("tuple rows: getOrElse and orNull remove a failure of the stated kind"):
+    import TupleRows.*
+    val _: Expr[One[Clock], None, Instant] = getOrElse(Kind.invalidCast)(parse(field[String]), now)
+    val _: Expr[None, One[MayBeNull], Instant] = orNull(Kind.invalidCast)(parse(field[String]))
+
+  test("tuple rows: a discharge of another kind does not reduce, since the label is covariant in its kind"):
+    // MayFail[Nothing] is below both MayFail[InvalidCast] and MayFail[DivideByZero], so they are not disjoint
+    val errors = compileErrors("""
+      import TupleRows.*
+      val kept: Expr[One[Clock], One[MayFail[InvalidCast]], Instant] =
+        getOrElse(Kind.divideByZero)(parse(field[String]), now)
+    """)
+    assert(errors.contains("cannot be shown to be disjoint"), errors)
+
   test("set rows: requirements and effects accumulate through nested operators"):
     import SetRows.*
     val e = castDate(nullIf(now, parse(field[String])), "2026b")
-    val _: Expr[Clock & Tz & Tzdb["2026b"], MayFail | MayBeNull, LocalDate] = e
+    val _: Expr[Clock & Tz & Tzdb["2026b"], MayFail[InvalidCast] | MayBeNull, LocalDate] = e
     // the order of a row is not part of its type
-    val _: Expr[Tzdb["2026b"] & Clock & Tz, MayBeNull | MayFail, LocalDate] = e
+    val _: Expr[Tzdb["2026b"] & Clock & Tz, MayBeNull | MayFail[InvalidCast], LocalDate] = e
 
   test("set rows: coalesce removes null from the first argument's effects and keeps the rest"):
     import SetRows.*
     val e = coalesce(nullIf(now, parse(field[String])), now)
-    val _: Expr[Clock, MayFail, Instant] = e
+    val _: Expr[Clock, MayFail[InvalidCast], Instant] = e
     val errors = compileErrors("""val pure: SetRows.Expr[Clock, Nothing, Instant] = e""")
     assert(errors.contains("Found:"), errors)
 
@@ -145,9 +164,63 @@ class RowsSuite extends munit.FunSuite:
     import SetRows.*
     def twice[R, E](e: Expr[R, E, Instant]): Expr[R, E | MayBeNull, Instant] = nullIf(e, e)
     def orNow[R, E](e: Expr[R, E | MayBeNull, Instant]): Expr[R & Clock, E, Instant] = coalesce(e, now)
-    val _: Expr[Clock, MayFail, Instant] = orNow(twice(parse(field[String])))
+    val _: Expr[Clock, MayFail[InvalidCast], Instant] = orNow(twice(parse(field[String])))
 
   test("set rows: discharging an effect or binding a parameter that is absent is accepted"):
     import SetRows.*
     val _: Expr[Clock, Nothing, Instant] = coalesce(now, now)
     val _: Expr[Clock, Nothing, Instant] = bindTz(now, utc)
+
+  test("set rows: tryCast has null in place of the failure, and coalesce then leaves no effect"):
+    import SetRows.*
+    val _: Expr[Any, MayBeNull, Instant] = tryCast(field[String])
+    val _: Expr[Clock, Nothing, Instant] = coalesce(tryCast(field[String]), now)
+    val errors = compileErrors("""
+      import SetRows.*
+      val total: Expr[Clock, Nothing, Instant] = coalesce(parse(field[String]), now)
+    """)
+    assert(errors.contains("MayFail"), errors)
+
+  test("set rows: failures of two kinds conform to one failure of either kind"):
+    summon[(MayFail[InvalidCast] | MayFail[DivideByZero]) <:< MayFail[InvalidCast | DivideByZero]]
+    val errors = compileErrors("summon[MayFail[InvalidCast | DivideByZero] <:< MayFail[InvalidCast]]")
+    assert(errors.contains("Cannot prove that"), errors)
+
+  test("set rows: getOrElse and orNull remove a failure of the stated kind, and the row is inferred"):
+    import SetRows.*
+    val total = getOrElse(Kind.invalidCast)(parse(field[String]), now)
+    val _: Expr[Clock, Nothing, Instant] = total
+    val nullable = orNull(Kind.invalidCast)(parse(field[String]))
+    val _: Expr[Any, MayBeNull, Instant] = nullable
+    // null in the body is kept, and a failure in the default is kept
+    val _: Expr[Clock, MayBeNull, Instant] = getOrElse(Kind.invalidCast)(nullIf(now, parse(field[String])), now)
+    val _: Expr[Any, MayFail[InvalidCast], Instant] =
+      getOrElse(Kind.invalidCast)(parse(field[String]), parse(field[String]))
+
+  test("set rows: a discharge of one kind leaves a failure of another"):
+    val errors = compileErrors("""
+      import SetRows.*
+      val total: Expr[Clock, Nothing, Instant] = getOrElse(Kind.divideByZero)(parse(field[String]), now)
+    """)
+    assert(errors.contains("MayFail"), errors)
+    assert(errors.contains("InvalidCast"), errors)
+
+  // The same discharge with the kind left to inference, for the two tests that follow.
+  private def getOrElseInferred[K, R1, R2, E1, E2, A](
+      body: SetRows.Expr[R1, E1 | MayFail[K], A], default: SetRows.Expr[R2, E2, A])
+      : SetRows.Expr[R1 & R2, E1 | E2, A] = SetRows.Expr()
+
+  test("set rows: with the kind left to inference and no declared result, the failure is not removed"):
+    val errors = compileErrors("""
+      import SetRows.*
+      val inferred = getOrElseInferred(parse(field[String]), now)
+      val total: Expr[Clock, Nothing, Instant] = inferred
+    """)
+    assert(errors.contains("MayFail"), errors)
+
+  test("set rows: with the kind left to inference and a declared result, a failure of any kind is removed"):
+    val errors = compileErrors("""
+      import SetRows.*
+      val total: Expr[Clock, Nothing, Instant] = getOrElseInferred(parse(field[String]), now)
+    """)
+    assertEquals(errors, "")

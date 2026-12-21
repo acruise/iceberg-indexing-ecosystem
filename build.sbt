@@ -63,16 +63,13 @@ lazy val expressionSketch = project
   .settings(
     name := "expression-sketch",
     scalaVersion := "3.7.3",
-    // -Xlint is a Scala 2 option. Under -Yexplicit-nulls a reference type excludes null, so "A | Null" marks the
-    // null effect (NullEffect.scala). -experimental admits the capture checking import of NullCapability.scala.
-    scalacOptions := Seq("-deprecation", "-feature", "-release:21", "-Yexplicit-nulls", "-experimental"),
+    // -Xlint is a Scala 2 option. Under -Yexplicit-nulls a reference type excludes null.
+    scalacOptions := Seq("-deprecation", "-feature", "-release:21", "-Yexplicit-nulls"),
     publish / skip := true,
     libraryDependencies ++= Seq(
       "dev.zio" %% "zio" % "2.1.21",
       "org.typelevel" %% "cats-effect" % "3.6.3",
-      "org.typelevel" %% "cats-mtl" % "1.5.0",
-      // NullCapabilitySuite runs the whole compiler, since capture checking follows the phase that munit observes.
-      "org.scala-lang" %% "scala3-compiler" % scalaVersion.value % Test
+      "org.typelevel" %% "cats-mtl" % "1.5.0"
     )
   )
 
